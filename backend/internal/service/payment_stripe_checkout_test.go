@@ -62,8 +62,34 @@ func TestStripeCheckoutKeepsOrderMerchant(t *testing.T) {
 	}
 	svc := newService()
 	fresh := newService()
+	req := CreateOrderRequest{UserID: user.ID, Amount: 20, PaymentType: payment.TypeStripe}
+	for _, tc := range []struct{ configured, expected, reason string }{
+		{"", "", "RECHARGE_CURRENCY_NOT_CONFIGURED"},
+		{"CNY", "CNY", "RECHARGE_CURRENCY_MISMATCH"},
+		{"USD", "CNY", "RECHARGE_CURRENCY_CHANGED"},
+	} {
+		settings.values[SettingBalanceRechargeCurrency] = tc.configured
+		req.ExpectedRechargeCurrency = tc.expected
+		_, err := svc.CreateOrder(ctx, req)
+		require.Equal(t, tc.reason, infraerrors.Reason(err))
+	}
+	require.Zero(t, calls.Load())
+	require.Zero(t, db.PaymentOrder.Query().CountX(ctx))
+	mixed, err := cfg.CreateProviderInstance(ctx, CreateProviderInstanceRequest{
+		ProviderKey: payment.TypeStripe, Name: "EUR", Enabled: true, SupportedTypes: []string{"card"},
+		Config: map[string]string{"currency": "EUR", "secretKey": "fixture"},
+	})
+	require.NoError(t, err)
+	req.ExpectedRechargeCurrency = "USD"
+	_, err = svc.CreateOrder(ctx, req)
+	require.Equal(t, http.StatusConflict, infraerrors.Code(err))
+	require.Equal(t, "RECHARGE_CURRENCY_CHANGED", infraerrors.Reason(err))
+	require.Zero(t, calls.Load())
+	require.Zero(t, db.PaymentOrder.Query().CountX(ctx))
+	require.NoError(t, db.PaymentProviderInstance.DeleteOneID(mixed.ID).Exec(ctx))
 	seen := map[string]bool{}
 	for _, key := range []string{"first-purchase", "second-purchase"} {
+		settings.values[SettingBalanceRechargeCurrency] = "USD"
 		req := CreateOrderRequest{UserID: user.ID, Amount: 20, PaymentType: payment.TypeStripe, PurchaseKey: key}
 		created, err := svc.CreateOrder(ctx, req)
 		require.NoError(t, err)
@@ -83,8 +109,10 @@ func TestStripeCheckoutKeepsOrderMerchant(t *testing.T) {
 		ciphertext, err := svc.sealCheckout(&legacy)
 		require.NoError(t, err)
 		db.PaymentOrder.UpdateOneID(created.OrderID).SetCheckoutCiphertext(ciphertext).SaveX(ctx)
+		settings.values[SettingBalanceRechargeCurrency] = "CNY"
 		replay, err := fresh.CreateOrder(ctx, req)
 		require.NoError(t, err)
+		require.Equal(t, "USD", replay.Currency)
 		require.Equal(t, want, replay.StripePublishableKey)
 		found, err := fresh.LookupPurchase(ctx, user.ID, key)
 		require.NoError(t, err)

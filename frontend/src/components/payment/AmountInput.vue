@@ -3,7 +3,7 @@
     <!-- Quick Amount Buttons -->
     <div>
       <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-        {{ t('payment.quickAmounts') }}
+        {{ t('payment.quickAmounts') }} · {{ currency }}
       </label>
       <div class="grid grid-cols-3 gap-x-4 gap-y-4 pt-2">
         <button
@@ -55,14 +55,14 @@
       </label>
       <div class="relative">
         <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 dark:text-dark-500">
-          $
+          {{ currency }}
         </span>
         <input
           type="text"
           inputmode="decimal"
           :value="customText"
           :placeholder="placeholderText"
-          class="input w-full py-3 pl-8 pr-4"
+          class="input w-full py-3 pl-14 pr-4"
           @input="handleInput"
         />
       </div>
@@ -75,7 +75,7 @@ import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { RechargeBonusTier } from '@/types/payment'
 import { formatRechargeBonusNumber, quoteRechargeBonus, type RechargeBonusMode } from '@/utils/rechargeBonus'
-import { formatPaymentAmount } from './currency'
+import { formatPaymentAmount, rechargeCurrencyFractionDigits } from './currency'
 
 const props = withDefaults(defineProps<{
   amounts?: number[]
@@ -89,7 +89,7 @@ const props = withDefaults(defineProps<{
   /** 充值倍率（1 支付币种 = multiplier USD），用于计算到账金额 */
   multiplier?: number
   /** 支付币种（折扣模式第二行实付金额的币种与精度） */
-  currency?: string
+  currency: string
 }>(), {
   amounts: () => [10, 20, 50, 100, 200, 500, 1000, 2000, 5000],
   min: 0,
@@ -97,7 +97,6 @@ const props = withDefaults(defineProps<{
   bonusTiers: () => [],
   bonusMode: 'bonus',
   multiplier: 1,
-  currency: undefined,
 })
 
 const emit = defineEmits<{
@@ -115,20 +114,13 @@ const filteredAmounts = computed(() =>
 
 const showSecondLine = computed(() => props.bonusTiers.length > 0)
 
-function currencyDigits(): number {
-  if (!props.currency) return 2
-  try {
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency: props.currency }).resolvedOptions().maximumFractionDigits ?? 2
-  } catch {
-    return 2
-  }
-}
+const digits = computed(() => rechargeCurrencyFractionDigits(props.currency))
 
 function quoteFor(amt: number) {
   return quoteRechargeBonus(props.bonusTiers, amt, {
     multiplier: props.multiplier,
     mode: props.bonusMode,
-    currencyDigits: currencyDigits(),
+    currencyDigits: digits.value,
   })
 }
 
@@ -141,7 +133,7 @@ function badgeText(amt: number): string {
 function secondLine(amt: number): string {
   const quote = quoteFor(amt)
   if (props.bonusMode === 'discount') {
-    return t('payment.rechargeBonus.payShort', { amount: formatPaymentAmount(quote.payBase, props.currency) })
+    return t('payment.rechargeBonus.payShort', { amount: formatPaymentAmount(quote.payBase, props.currency, undefined, digits.value) })
   }
   return t('payment.rechargeBonus.creditedShort', { amount: '$' + quote.credited.toFixed(2) })
 }
@@ -153,7 +145,9 @@ const placeholderText = computed(() => {
   return t('payment.enterAmount')
 })
 
-const AMOUNT_PATTERN = /^\d*(\.\d{0,2})?$/
+const amountPattern = computed(() =>
+  digits.value === 0 ? /^\d*$/ : new RegExp('^\\d*(\\.\\d{0,' + digits.value + '})?$')
+)
 
 function selectAmount(amt: number) {
   customText.value = String(amt)
@@ -163,7 +157,7 @@ function selectAmount(amt: number) {
 function handleInput(e: Event) {
   const input = e.target as HTMLInputElement
   const val = input.value
-  if (!AMOUNT_PATTERN.test(val)) {
+  if (!amountPattern.value.test(val) || Number(val) === Infinity) {
     input.value = customText.value
     return
   }
@@ -181,7 +175,8 @@ function handleInput(e: Event) {
 }
 
 watch(() => props.modelValue, (v) => {
-  if (v !== null && String(v) !== customText.value) {
+  if (v === null && Number(customText.value) > 0) customText.value = ''
+  if (v !== null && Number(customText.value) !== v) {
     customText.value = String(v)
   }
 }, { immediate: true })

@@ -17,6 +17,14 @@
 
 本次只完成源码与Git历史同步，未构建、发布或部署，也未执行数据库迁移。同步内容含上游新增迁移源码，运行环境升级前仍需按实际版本验证迁移、接口和数据保留，不能把同步成功等同于业务验收。
 
+## 全站余额充值币种
+
+本功能已进入源码，尚未发布配套镜像。部署含此功能的版本后，管理员通过 `PUT /api/v1/admin/payment/config` 写入 `balance_recharge_currency`，例如 `USD`。配置使用现有支付设置存储，无需新增数据库迁移。首次配置前暂停创建余额充值订单。充值页通过 `GET /api/v1/payment/checkout-info` 读取该字段，并只展示以同一币种结算的支付方式。管理员切换币种前应先准备相应收款渠道。
+
+新余额订单按配置核对支付方式和最终使用的收款渠道。客户端可随请求提交已展示的 `expected_recharge_currency`。该值与配置不一致，或同一支付方式在落单前出现混合币种时，返回 HTTP 409 和 `RECHARGE_CURRENCY_CHANGED`。请重新读取报价并确认金额。已创建订单按原单继续，订阅和独立商品沿用各自的结算规则。[配置读写](../backend/internal/service/payment_config_service.go) · [订单校验](../backend/internal/service/payment_order.go) · [收款渠道测试](../backend/internal/service/payment_stripe_checkout_test.go)
+
+原生充值页按支付渠道允许的小数位计算手续费。例如 10 JPY 加 1% 手续费共付 11 JPY，10 KWD 加 1.23% 手续费共付 10.123 KWD。通过二维码重新发起支付时若币种已改，页面同样重新读取报价，请用户再次确认。[原生充值页回归用例](../frontend/src/views/user/__tests__/PaymentView.spec.ts)
+
 ## Creem 全额退款通知
 
 退款成功通知有时附带付款时的交易快照，状态仍是 `paid`。此时服务按原交易号向 Creem 查询，核对订单号、币种、实付和全额退款金额后结清。商户尚未确认全额退回时保留待核账状态。同一通知在退款结清后重复送达，不会再次调整积分。[退款处理](../backend/internal/service/text_purchase_refund.go) · [回归用例](../backend/internal/payment/integration/text_purchase_postgres_test.go)

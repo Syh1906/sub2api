@@ -1,3 +1,4 @@
+import Decimal from 'decimal.js'
 import type { RechargeBonusTier } from '@/types/payment'
 
 export type { RechargeBonusTier }
@@ -170,7 +171,8 @@ export function quoteRechargeBonus(
   quote.tier = tier
   if (mode === 'discount') {
     if (tier.bonus_percent >= 100) return quote
-    const payBase = roundRechargeAmount((amount * (100 - tier.bonus_percent)) / 100, digits)
+    const payBase = new Decimal(amount).mul(new Decimal(100).minus(tier.bonus_percent))
+      .div(100).toDecimalPlaces(digits, Decimal.ROUND_HALF_UP).toNumber()
     if (payBase <= 0 || payBase >= amount) return quote
     const paidCredit = roundRechargeAmount(payBase * rate)
     quote.payBase = payBase

@@ -67,6 +67,14 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	if s.configService != nil {
 		methodCurrency, err = s.configService.ValidateMethodCurrencyConsistency(ctx, req.PaymentType)
 		if err != nil {
+			if req.OrderType == payment.OrderTypeBalance && infraerrors.Reason(err) == "PAYMENT_METHOD_CURRENCY_CONFLICT" {
+				return nil, infraerrors.Conflict("RECHARGE_CURRENCY_CHANGED", "payment method currencies conflict; refresh the quote").WithCause(err)
+			}
+			return nil, err
+		}
+	}
+	if req.OrderType == payment.OrderTypeBalance {
+		if err := validateRechargeCurrency(cfg.BalanceRechargeCurrency, req.ExpectedRechargeCurrency, methodCurrency); err != nil {
 			return nil, err
 		}
 	}
@@ -97,6 +105,9 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	selectedCurrency := payment.DefaultPaymentCurrency
 	if sel != nil {
 		selectedCurrency = paymentProviderConfigCurrency(sel.ProviderKey, sel.Config)
+	}
+	if req.OrderType == payment.OrderTypeBalance && selectedCurrency != methodCurrency {
+		return nil, infraerrors.Conflict("RECHARGE_CURRENCY_CHANGED", "payment channel currency changed; refresh the quote")
 	}
 	if selectedCurrency != methodCurrency {
 		payAmountStr, payAmount, err = calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate, selectedCurrency, req.OrderType, cfg.SubscriptionUSDToCNYRate)
@@ -130,6 +141,19 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 		return nil, err
 	}
 	return resp, nil
+}
+
+func validateRechargeCurrency(configured, expected, method string) error {
+	if configured == "" {
+		return infraerrors.Conflict("RECHARGE_CURRENCY_NOT_CONFIGURED", "balance recharge currency is not configured")
+	}
+	if expected != "" && expected != configured {
+		return infraerrors.Conflict("RECHARGE_CURRENCY_CHANGED", "balance recharge currency changed; refresh the quote")
+	}
+	if method != configured {
+		return infraerrors.BadRequest("RECHARGE_CURRENCY_MISMATCH", "payment method does not support the balance recharge currency")
+	}
+	return nil
 }
 
 func (s *PaymentService) validateOrderInput(ctx context.Context, req CreateOrderRequest, cfg *PaymentConfig) (*dbent.SubscriptionPlan, error) {

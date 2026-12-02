@@ -43,6 +43,7 @@ func TestPaymentPrecisionPostgres(t *testing.T) {
 	ent := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
 	settings := repository.NewSettingRepository(ent)
 	require.NoError(t, settings.Set(ctx, service.SettingPaymentEnabled, "true"))
+	require.NoError(t, settings.Set(ctx, service.SettingBalanceRechargeCurrency, "KWD"))
 	cfg := service.NewPaymentConfigService(ent, settings, []byte("test-only-checkout"))
 	signatures := map[string]string{}
 	for _, name := range []string{"A", "B"} {

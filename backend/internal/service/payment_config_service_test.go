@@ -555,6 +555,34 @@ func paymentConfigStrPtr(value string) *string {
 	return &value
 }
 
+func TestBalanceRechargeCurrencySettings(t *testing.T) {
+	repo := &paymentConfigSettingRepoStub{}
+	svc := NewPaymentConfigService(nil, repo, nil)
+	ctx := context.Background()
+	cfg, err := svc.GetPaymentConfig(ctx)
+	if err != nil || cfg.BalanceRechargeCurrency != "" {
+		t.Fatalf("unexpected initial currency: %+v, %v", cfg, err)
+	}
+	for _, tc := range []struct{ input, want string }{{" usd ", "USD"}, {"KWD", "KWD"}, {"CNY", "CNY"}} {
+		err := svc.UpdatePaymentConfig(ctx, UpdatePaymentConfigRequest{BalanceRechargeCurrency: &tc.input})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := svc.GetPaymentConfig(ctx)
+		if err != nil || cfg.BalanceRechargeCurrency != tc.want {
+			t.Fatalf("read currency: %+v, %v", cfg, err)
+		}
+	}
+	for _, invalid := range []string{"", "123", "ZZZ", "XXX"} {
+		if err := svc.UpdatePaymentConfig(ctx, UpdatePaymentConfigRequest{BalanceRechargeCurrency: &invalid}); err == nil {
+			t.Fatalf("accepted invalid currency %q", invalid)
+		}
+	}
+	if repo.values[SettingBalanceRechargeCurrency] != "CNY" {
+		t.Fatal("invalid write replaced the configured currency")
+	}
+}
+
 func TestUpdatePaymentConfig_PersistsBalanceRechargeMultiplierWithUpToSixDecimals(t *testing.T) {
 	tests := []struct {
 		name       string

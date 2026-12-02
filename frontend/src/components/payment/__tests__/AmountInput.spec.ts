@@ -11,7 +11,7 @@ vi.mock('vue-i18n', () => ({
 enableAutoUnmount(afterEach)
 
 function mountInput(value: number | null = null) {
-  return mount(AmountInput, { props: { modelValue: value } })
+  return mount(AmountInput, { props: { modelValue: value, currency: 'USD' } })
 }
 
 describe('recharge amount input', () => {
@@ -21,6 +21,20 @@ describe('recharge amount input', () => {
     await input.setValue(value)
     expect((input.element as HTMLInputElement).value).toBe('10')
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+  })
+
+  it.each([
+    ['JPY', '10', '10.1'],
+    ['USD', '10.12', '10.123'],
+    ['KWD', '10.123', '10.1234'],
+    ['IQD', '10.123', '10.1234'],
+  ])('labels input with %s and accepts its settlement precision', async (currency, accepted, rejected) => {
+    const wrapper = mount(AmountInput, { props: { modelValue: null, currency } })
+    expect(wrapper.get('input').element.parentElement?.textContent?.trim()).toBe(currency)
+    await wrapper.get('input').setValue(accepted)
+    await wrapper.get('input').setValue(rejected)
+    expect(wrapper.get('input').element.value).toBe(accepted)
+    expect(wrapper.emitted('update:modelValue')).toEqual([[Number(accepted)]])
   })
 
   it('restores the last typed amount rather than a stale prop', async () => {
@@ -48,13 +62,13 @@ describe('recharge bonus hints on quick amounts', () => {
   ]
 
   it('renders no badge or second line when no tiers are configured', () => {
-    const wrapper = mount(AmountInput, { props: { modelValue: null, amounts: [50, 100, 500] } })
+    const wrapper = mount(AmountInput, { props: { modelValue: null, currency: 'USD', amounts: [50, 100, 500] } })
     expect(wrapper.find('[data-testid="quick-amount-bonus-badge"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="quick-amount-credited"]').exists()).toBe(false)
   })
 
   it('bonus mode: price tag only on amounts that hit a tier, credited totals on every button', () => {
-    const wrapper = mount(AmountInput, { props: { modelValue: null, amounts: [50, 100, 500], bonusTiers: tiers } })
+    const wrapper = mount(AmountInput, { props: { modelValue: null, currency: 'USD', amounts: [50, 100, 500], bonusTiers: tiers } })
     const below = wrapper.get('[data-testid="quick-amount-50"]')
     const first = wrapper.get('[data-testid="quick-amount-100"]')
     const second = wrapper.get('[data-testid="quick-amount-500"]')
@@ -69,7 +83,7 @@ describe('recharge bonus hints on quick amounts', () => {
 
   it('bonus mode: matches tiers by the entered amount but credits by the multiplier', () => {
     const wrapper = mount(AmountInput, {
-      props: { modelValue: null, amounts: [1000], bonusTiers: tiers, multiplier: 0.14 },
+      props: { modelValue: null, currency: 'USD', amounts: [1000], bonusTiers: tiers, multiplier: 0.14 },
     })
     const button = wrapper.get('[data-testid="quick-amount-1000"]')
     expect(button.get('[data-testid="quick-amount-bonus-badge"]').text()).toBe('+30%')
@@ -79,7 +93,7 @@ describe('recharge bonus hints on quick amounts', () => {
 
   it('discount mode: tag reads N% OFF and the second line shows the discounted payment', () => {
     const wrapper = mount(AmountInput, {
-      props: { modelValue: null, amounts: [50, 500], bonusTiers: tiers, bonusMode: 'discount', currency: 'USD' },
+      props: { modelValue: null, currency: 'USD', amounts: [50, 500], bonusTiers: tiers, bonusMode: 'discount' },
     })
     const below = wrapper.get('[data-testid="quick-amount-50"]')
     const hit = wrapper.get('[data-testid="quick-amount-500"]')

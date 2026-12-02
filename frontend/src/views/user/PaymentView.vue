@@ -45,8 +45,13 @@
               <p class="mt-1 text-base font-semibold text-gray-900 dark:text-white">{{ user?.username || '' }}</p>
               <p class="mt-0.5 text-sm font-medium text-green-600 dark:text-green-400">{{ t('payment.currentBalance') }}: {{ user?.balance?.toFixed(2) || '0.00' }}</p>
             </div>
-            <div v-if="enabledMethods.length === 0" class="card py-16 text-center">
-              <p class="text-gray-500 dark:text-gray-400">{{ t('payment.notAvailable') }}</p>
+            <div v-if="rechargeQuoteReadFailed || enabledMethods.length === 0" class="card py-16 text-center">
+              <p class="text-gray-500 dark:text-gray-400">{{
+                rechargeQuoteReadFailed ? t('payment.rechargeQuoteReadFailed')
+                  : checkout.balance_recharge_currency
+                    ? t('payment.rechargeNoMatchingMethod', { currency: checkout.balance_recharge_currency })
+                    : t('payment.rechargeCurrencyMissing')
+              }}</p>
             </div>
             <template v-else>
             <div class="card p-6">
@@ -58,10 +63,11 @@
                 v-html="renderedBonusNotice"
               ></div>
               <AmountInput
+                :key="selectedCurrency"
                 v-model="amount"
-                :amounts="[10, 20, 50, 100, 200, 500, 1000, 2000, 5000]"
-                :min="globalMinAmount"
-                :max="globalMaxAmount"
+                :amounts="quickRechargeAmounts"
+                :min="inputMatchesPayAmount ? globalMinAmount : 0"
+                :max="inputMatchesPayAmount ? globalMaxAmount : 0"
                 :bonus-tiers="rechargeBonusTiers"
                 :bonus-mode="rechargeBonusMode"
                 :multiplier="balanceRechargeMultiplier"
@@ -281,6 +287,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import Decimal from 'decimal.js'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import '@/styles/announcement-markdown.css'
@@ -291,7 +298,7 @@ import { useSubscriptionStore } from '@/stores/subscriptions'
 import { useAppStore } from '@/stores'
 import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 import { paymentAPI } from '@/api/payment'
-import { extractApiErrorMessage, extractI18nErrorMessage } from '@/utils/apiError'
+import { extractApiErrorCode, extractApiErrorMessage, extractI18nErrorMessage } from '@/utils/apiError'
 import { isMobileDevice } from '@/utils/device'
 import { hasPeakRate, formatPeakRateWindow, serverTimezoneLabel, type PeakRateFields } from '@/utils/peak-rate'
 import type { SubscriptionPlan, CheckoutInfoResponse, CreateOrderResult, OrderType } from '@/types/payment'
@@ -315,7 +322,7 @@ import { platformAccentBarClass, platformBadgeLightClass, platformBadgeClass, pl
 import SubscriptionPlanCard from '@/components/payment/SubscriptionPlanCard.vue'
 import PaymentStatusPanel from '@/components/payment/PaymentStatusPanel.vue'
 import Icon from '@/components/icons/Icon.vue'
-import { DEFAULT_PAYMENT_CURRENCY, formatPaymentAmount, normalizePaymentCurrency } from '@/components/payment/currency'
+import { DEFAULT_PAYMENT_CURRENCY, formatPaymentAmount, normalizePaymentCurrency, rechargeCurrencyFractionDigits } from '@/components/payment/currency'
 import { planValiditySuffix as validitySuffixOf } from '@/components/payment/validity'
 import type { PaymentMethodOption } from '@/components/payment/PaymentMethodSelector.vue'
 import { buildPaymentErrorToastMessage, describePaymentScenarioError } from './paymentUx'
@@ -347,6 +354,7 @@ function subscriptionPeakRateLabel(sub: { group?: PeakRateFields | null }): stri
 }
 
 const loading = ref(true)
+const rechargeQuoteReadFailed = ref(true)
 const submitting = ref(false)
 const errorMessage = ref('')
 const errorHintMessage = ref('')
@@ -565,8 +573,16 @@ watch(tabs, (available) => {
   if (leavingSubscription) selectedPlan.value = null
 })
 
-const visibleMethods = computed(() => getVisibleMethods(checkout.value.methods))
+const visibleMethods = computed(() => {
+  const methods = getVisibleMethods(checkout.value.methods)
+  if (activeTab.value === 'subscription') return methods
+  const currency = checkout.value.balance_recharge_currency
+  return Object.fromEntries(Object.entries(methods).filter(([, method]) => currency && method.currency === currency))
+})
 const enabledMethods = computed(() => Object.keys(visibleMethods.value))
+watch(enabledMethods, (methods) => {
+  if (!methods.includes(selectedMethod.value)) selectedMethod.value = methods[0] || ''
+})
 const validAmount = computed(() => amount.value ?? 0)
 const balanceRechargeMultiplier = computed(() => {
   const multiplier = checkout.value.balance_recharge_multiplier
@@ -613,7 +629,9 @@ const globalMaxAmount = computed(() => {
 
 // Selected method's limits (for validation and error messages)
 const selectedLimit = computed(() => visibleMethods.value[selectedMethod.value])
-const selectedCurrency = computed(() => normalizePaymentCurrency(selectedLimit.value?.currency))
+const selectedCurrency = computed(() => normalizePaymentCurrency(
+  activeTab.value === 'recharge' ? checkout.value.balance_recharge_currency : selectedLimit.value?.currency
+))
 const localeCode = computed(() => {
   const raw = i18n.locale as unknown
   if (typeof raw === 'string') return raw
@@ -653,7 +671,8 @@ function subscriptionPaymentAmountForCurrency(value: number, currency: string): 
 }
 
 function formatSelectedPaymentAmount(value: number): string {
-  return formatPaymentAmount(value, selectedCurrency.value, localeCode.value)
+  const digits = activeTab.value === 'recharge' ? rechargeCurrencyFractionDigits(selectedCurrency.value) : undefined
+  return formatPaymentAmount(value, selectedCurrency.value, localeCode.value, digits)
 }
 
 function formatSelectedSubscriptionPaymentAmount(value: number): string {
@@ -661,14 +680,32 @@ function formatSelectedSubscriptionPaymentAmount(value: number): string {
 }
 
 // 充值优惠：阈值按输入金额命中；赠金模式按到账基数（输入 × 倍率）加赠送，折扣模式按百分比减实付。
-// 与后端 quoteRechargeBonus 一致；渠道限额、手续费、实付都按折后基数（payBaseAmount）计算，提交仍发送输入金额。
-const bonusQuote = computed(() => quoteRechargeBonus(rechargeBonusTiers.value, validAmount.value, {
-  multiplier: balanceRechargeMultiplier.value,
-  mode: rechargeBonusMode.value,
-  currencyDigits: currencyFractionDigits(selectedCurrency.value),
-}))
+// 渠道限额按折后基数加手续费检查，提交仍发送输入金额。
+const feeRate = computed(() => checkout.value.recharge_fee_rate ?? 0)
+function rechargeQuote(value: number) {
+  const digits = rechargeCurrencyFractionDigits(selectedCurrency.value)
+  const bonus = quoteRechargeBonus(rechargeBonusTiers.value, value, {
+    multiplier: balanceRechargeMultiplier.value,
+    mode: rechargeBonusMode.value,
+    currencyDigits: digits,
+  })
+  const base = new Decimal(bonus.payBase)
+  const fee = feeRate.value > 0
+    ? base.mul(feeRate.value).div(100).toDecimalPlaces(digits, Decimal.ROUND_CEIL)
+    : new Decimal(0)
+  return { ...bonus, fee: fee.toNumber(), total: base.plus(fee).toNumber() }
+}
+const bonusQuote = computed(() => rechargeQuote(validAmount.value))
+const inputMatchesPayAmount = computed(() => feeRate.value <= 0 &&
+  (rechargeBonusMode.value !== 'discount' || !rechargeBonusTiers.value.length))
+const quickRechargeAmounts = computed(() =>
+  [10, 20, 50, 100, 200, 500, 1000, 2000, 5000].filter(value => {
+    const { total } = rechargeQuote(value)
+    return enabledMethods.value.some(method => amountFitsMethod(total, method))
+  })
+)
 const payBaseAmount = computed(() => bonusQuote.value.payBase)
-const discountAmount = computed(() => roundPaymentAmount(validAmount.value - payBaseAmount.value, selectedCurrency.value))
+const discountAmount = computed(() => new Decimal(validAmount.value).minus(payBaseAmount.value).toNumber())
 const creditedAmount = computed(() => bonusQuote.value.credited)
 const showBonusRow = computed(() => bonusQuote.value.mode !== 'discount' && bonusQuote.value.bonus > 0)
 const showCreditedBalance = computed(() => balanceRechargeMultiplier.value !== 1 || bonusQuote.value.percent > 0)
@@ -680,42 +717,35 @@ const methodOptions = computed<PaymentMethodOption[]>(() =>
       type,
       display_name: ml?.display_name,
       fee_rate: ml?.fee_rate ?? 0,
-      available: ml?.available !== false && amountFitsMethod(payBaseAmount.value, type),
+      available: ml?.available !== false && amountFitsMethod(totalAmount.value, type),
     }
   })
 )
 
-const feeRate = computed(() => checkout.value?.recharge_fee_rate ?? 0)
-const feeAmount = computed(() =>
-  feeRate.value > 0 && payBaseAmount.value > 0
-    ? Math.ceil(((payBaseAmount.value * feeRate.value) / 100) * 100) / 100
-    : 0
-)
-const totalAmount = computed(() =>
-  feeRate.value > 0 && payBaseAmount.value > 0
-    ? Math.round((payBaseAmount.value + feeAmount.value) * 100) / 100
-    : payBaseAmount.value
-)
+const feeAmount = computed(() => bonusQuote.value.fee)
+const totalAmount = computed(() => bonusQuote.value.total)
 const showActualPay = computed(() => feeRate.value > 0 || discountAmount.value > 0)
 
 const amountError = computed(() => {
   if (validAmount.value <= 0) return ''
   // No method can handle this amount
-  if (!enabledMethods.value.some((m) => amountFitsMethod(payBaseAmount.value, m))) {
+  if (!enabledMethods.value.some((m) => amountFitsMethod(totalAmount.value, m))) {
     return t('payment.amountNoMethod')
   }
   // Selected method can't handle this amount (but others can)
   const ml = selectedLimit.value
   if (ml) {
-    if (ml.single_min > 0 && payBaseAmount.value < ml.single_min) return t('payment.amountTooLow', { min: formatSelectedPaymentAmount(ml.single_min) })
-    if (ml.single_max > 0 && payBaseAmount.value > ml.single_max) return t('payment.amountTooHigh', { max: formatSelectedPaymentAmount(ml.single_max) })
+    if (ml.single_min > 0 && totalAmount.value < ml.single_min) return t('payment.amountTooLow', { min: formatSelectedPaymentAmount(ml.single_min) })
+    if (ml.single_max > 0 && totalAmount.value > ml.single_max) return t('payment.amountTooHigh', { max: formatSelectedPaymentAmount(ml.single_max) })
   }
   return ''
 })
 
 const canSubmit = computed(() =>
   validAmount.value > 0
-    && amountFitsMethod(payBaseAmount.value, selectedMethod.value)
+    && !rechargeQuoteReadFailed.value
+    && new Decimal(validAmount.value).decimalPlaces() <= rechargeCurrencyFractionDigits(selectedCurrency.value)
+    && amountFitsMethod(totalAmount.value, selectedMethod.value)
     && selectedLimit.value?.available !== false
 )
 
@@ -763,8 +793,8 @@ const canSubmitSubscription = computed(() =>
 )
 
 // Auto-switch to first available method when current selection can't handle the amount
-watch(() => [payBaseAmount.value, selectedMethod.value] as const, ([amt, method]) => {
-  if (amt <= 0 || amountFitsMethod(amt, method)) return
+watch(() => [totalAmount.value, selectedMethod.value] as const, ([amt, method]) => {
+  if (activeTab.value !== 'recharge' || amt <= 0 || amountFitsMethod(amt, method)) return
   const available = enabledMethods.value.find((m) => amountFitsMethod(amt, m))
   if (available) selectedMethod.value = available
 })
@@ -832,6 +862,26 @@ async function confirmSubscribe() {
   await createOrder(selectedPlan.value.price, 'subscription', selectedPlan.value.id)
 }
 
+async function handleRechargeCurrencyRejection(err: unknown, orderType: OrderType): Promise<boolean> {
+  const reason = extractApiErrorCode(err)
+  if (orderType !== 'balance' || !reason || ![
+    'RECHARGE_CURRENCY_CHANGED', 'RECHARGE_CURRENCY_MISMATCH', 'RECHARGE_CURRENCY_NOT_CONFIGURED',
+  ].includes(reason)) return false
+
+  try {
+    checkout.value = (await paymentAPI.getCheckoutInfo()).data
+    rechargeQuoteReadFailed.value = false
+    errorMessage.value = t('payment.rechargeQuoteChanged')
+  } catch {
+    rechargeQuoteReadFailed.value = true
+    errorMessage.value = t('payment.rechargeQuoteReadFailed')
+  }
+  amount.value = null
+  errorHintMessage.value = ''
+  appStore.showError(errorMessage.value)
+  return true
+}
+
 async function createOrder(orderAmount: number, orderType: OrderType, planId?: number, options: CreateOrderOptions = {}) {
   submitting.value = true
   errorMessage.value = ''
@@ -849,6 +899,7 @@ async function createOrder(orderAmount: number, orderType: OrderType, planId?: n
       forceQRCode: !!(checkout.value.alipay_force_qrcode && normalizeVisibleMethod(requestType) === 'alipay'),
       mobilePrecreateDeepLink: checkout.value.alipay_mobile_precreate_deep_link === true,
     })
+    if (orderType === 'balance') payload.expected_recharge_currency = checkout.value.balance_recharge_currency
     if (options.openid) {
       payload.openid = options.openid
     }
@@ -983,6 +1034,7 @@ async function createOrder(orderAmount: number, orderType: OrderType, planId?: n
     }
   } catch (err: unknown) {
     const apiErr = err as Record<string, unknown>
+    if (await handleRechargeCurrencyRejection(err, orderType)) return
     if (apiErr.reason === 'TOO_MANY_PENDING') {
       const metadata = apiErr.metadata as Record<string, unknown> | undefined
       errorMessage.value = t('payment.errors.tooManyPending', { max: metadata?.max || '' })
@@ -1074,6 +1126,7 @@ async function attemptMobileQrFallback(err: unknown, context: MobileQrFallbackCo
       isMobile: false,
       isWechatBrowser: false,
     })
+    if (context.orderType === 'balance') payload.expected_recharge_currency = checkout.value.balance_recharge_currency
     const result = await paymentStore.createOrder(payload) as CreateOrderResult & { resume_token?: string }
     const stripeMethod = visibleMethod === 'wxpay' ? 'wechat_pay' : 'alipay'
     const stripeRouteUrl = result.client_secret
@@ -1106,8 +1159,8 @@ async function attemptMobileQrFallback(err: unknown, context: MobileQrFallbackCo
     persistRecoverySnapshot(decision.recovery)
     appStore.showWarning(t('payment.errors.mobilePaymentFallbackToQr'))
     return true
-  } catch {
-    return false
+  } catch (failure) {
+    return handleRechargeCurrencyRejection(failure, context.orderType)
   }
 }
 
@@ -1166,6 +1219,7 @@ onMounted(async () => {
   try {
     const res = await paymentAPI.getCheckoutInfo()
     checkout.value = res.data
+    rechargeQuoteReadFailed.value = false
     if (enabledMethods.value.length) {
       const order: readonly string[] = METHOD_ORDER
       const sorted = [...enabledMethods.value].sort((a, b) => {
@@ -1216,7 +1270,9 @@ onMounted(async () => {
         }
       }
     }
-  } catch (err: unknown) { appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error'))) }
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+  }
   finally { loading.value = false }
   // Fetch active subscriptions (uses cache, non-blocking); skipped when the subscription feature is off
   if (subscriptionEnabled.value) {

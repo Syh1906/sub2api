@@ -149,6 +149,7 @@ func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 		GlobalMax:                     limitsResp.GlobalMax,
 		Plans:                         planList,
 		BalanceDisabled:               cfg.BalanceDisabled,
+		BalanceRechargeCurrency:       cfg.BalanceRechargeCurrency,
 		BalanceRechargeMultiplier:     cfg.BalanceRechargeMultiplier,
 		SubscriptionUSDToCNYRate:      cfg.SubscriptionUSDToCNYRate,
 		RechargeFeeRate:               cfg.RechargeFeeRate,
@@ -170,6 +171,7 @@ type checkoutInfoResponse struct {
 	GlobalMax                     float64                         `json:"global_max"`
 	Plans                         []checkoutPlan                  `json:"plans"`
 	BalanceDisabled               bool                            `json:"balance_disabled"`
+	BalanceRechargeCurrency       string                          `json:"balance_recharge_currency"`
 	BalanceRechargeMultiplier     float64                         `json:"balance_recharge_multiplier"`
 	SubscriptionUSDToCNYRate      float64                         `json:"subscription_usd_to_cny_rate"`
 	RechargeFeeRate               float64                         `json:"recharge_fee_rate"`
@@ -238,14 +240,15 @@ func (h *PaymentHandler) GetLimits(c *gin.Context) {
 
 // CreateOrderRequest is the request body for creating a payment order.
 type CreateOrderRequest struct {
-	Amount            float64 `json:"amount"`
-	PaymentType       string  `json:"payment_type" binding:"required"`
-	OpenID            string  `json:"openid"`
-	WechatResumeToken string  `json:"wechat_resume_token"`
-	ReturnURL         string  `json:"return_url"`
-	PaymentSource     string  `json:"payment_source"`
-	OrderType         string  `json:"order_type"`
-	PlanID            int64   `json:"plan_id"`
+	ExpectedRechargeCurrency string  `json:"expected_recharge_currency"`
+	Amount                   float64 `json:"amount"`
+	PaymentType              string  `json:"payment_type" binding:"required"`
+	OpenID                   string  `json:"openid"`
+	WechatResumeToken        string  `json:"wechat_resume_token"`
+	ReturnURL                string  `json:"return_url"`
+	PaymentSource            string  `json:"payment_source"`
+	OrderType                string  `json:"order_type"`
+	PlanID                   int64   `json:"plan_id"`
 	// IsMobile lets the frontend declare its mobile status directly. When
 	// nil we fall back to User-Agent heuristics (which miss iPadOS / some
 	// embedded browsers that strip the "Mobile" keyword).
@@ -282,21 +285,22 @@ func (h *PaymentHandler) CreateOrder(c *gin.Context) {
 		mobile = *req.IsMobile
 	}
 	result, err := h.paymentService.CreateOrder(c.Request.Context(), service.CreateOrderRequest{
-		PurchaseKey:     c.GetHeader("Idempotency-Key"),
-		UserID:          subject.UserID,
-		Amount:          req.Amount,
-		PaymentType:     req.PaymentType,
-		OpenID:          req.OpenID,
-		ClientIP:        c.ClientIP(),
-		IsMobile:        mobile,
-		IsWeChatBrowser: isWeChatBrowser(c),
-		SrcHost:         c.Request.Host,
-		SrcURL:          c.Request.Referer(),
-		ReturnURL:       req.ReturnURL,
-		PaymentSource:   req.PaymentSource,
-		OrderType:       req.OrderType,
-		PlanID:          req.PlanID,
-		Locale:          c.GetHeader("Accept-Language"),
+		ExpectedRechargeCurrency: req.ExpectedRechargeCurrency,
+		PurchaseKey:              c.GetHeader("Idempotency-Key"),
+		UserID:                   subject.UserID,
+		Amount:                   req.Amount,
+		PaymentType:              req.PaymentType,
+		OpenID:                   req.OpenID,
+		ClientIP:                 c.ClientIP(),
+		IsMobile:                 mobile,
+		IsWeChatBrowser:          isWeChatBrowser(c),
+		SrcHost:                  c.Request.Host,
+		SrcURL:                   c.Request.Referer(),
+		ReturnURL:                req.ReturnURL,
+		PaymentSource:            req.PaymentSource,
+		OrderType:                req.OrderType,
+		PlanID:                   req.PlanID,
+		Locale:                   c.GetHeader("Accept-Language"),
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)

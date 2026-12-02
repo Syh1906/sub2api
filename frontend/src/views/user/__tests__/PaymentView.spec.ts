@@ -108,6 +108,7 @@ vi.mock('@/utils/device', () => ({
 
 function checkoutInfoFixture(overrides: Partial<CheckoutInfoResponse> = {}) {
   const wxpayMethod: MethodLimit = {
+    currency: 'CNY',
     daily_limit: 0,
     daily_used: 0,
     daily_remaining: 0,
@@ -117,6 +118,7 @@ function checkoutInfoFixture(overrides: Partial<CheckoutInfoResponse> = {}) {
     available: true,
   }
   const data: CheckoutInfoResponse = {
+    balance_recharge_currency: 'CNY',
     methods: {
       wxpay: wxpayMethod,
     },
@@ -381,6 +383,7 @@ describe('PaymentView recharge rate preview', () => {
     routeState.query = {}
     getCheckoutInfo.mockReset().mockResolvedValue(checkoutInfoFixture({
       balance_recharge_multiplier: 0.5,
+      balance_recharge_currency: 'USD',
       methods: {
         stripe: {
           ...checkoutInfoFixture().data.methods.wxpay,
@@ -408,6 +411,132 @@ describe('PaymentView recharge rate preview', () => {
     })
     expect(en.payment.rechargeRatePreview).toBe('Current rate: 1 {currency} = {usd} USD')
     expect(zh.payment.rechargeRatePreview).toBe('当前倍率：1 {currency} = {usd} USD')
+  })
+})
+
+describe('balance recharge quote and settings changes', () => {
+  function currencyCheckout(currency: string, rate = 0, max = 0) {
+    return checkoutInfoFixture({
+      balance_recharge_currency: currency,
+      recharge_fee_rate: rate,
+      methods: { stripe: { ...checkoutInfoFixture().data.methods.wxpay, currency, single_max: max } },
+    })
+  }
+
+  async function mountRecharge(response: ReturnType<typeof checkoutInfoFixture>) {
+    routeState.query = {}
+    window.localStorage.clear()
+    createOrder.mockReset()
+    getCheckoutInfo.mockReset().mockResolvedValue(response)
+    const wrapper = shallowMount(PaymentView, {
+      global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Teleport: true, Transition: false } },
+    })
+    await flushPromises()
+    return wrapper
+  }
+
+  it.each([
+    { currency: 'JPY', rate: 1, amount: 10, total: 11 },
+    { currency: 'KWD', rate: 1.23, amount: 10, total: 10.123 },
+    { currency: 'IQD', rate: 1.23, amount: 10, total: 10.123 },
+    { currency: 'USD', rate: 10, amount: 1.1, total: 1.21 },
+  ])('quotes $currency up to the unit accepted by the provider', async ({ currency, rate, amount, total }) => {
+    const wrapper = await mountRecharge(currencyCheckout(currency, rate, total))
+    wrapper.getComponent(AmountInput).vm.$emit('update:modelValue', amount)
+    await flushPromises()
+    const button = wrapper.get('button.btn')
+    expect(button.text()).toContain(String(total))
+    expect(button.attributes('disabled')).toBeUndefined()
+    wrapper.getComponent(AmountInput).vm.$emit('update:modelValue', amount + 1)
+    await flushPromises()
+    expect(button.attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('keeps the three-decimal IQD discount visible in the breakdown', async () => {
+    const response = currencyCheckout('IQD')
+    response.data.recharge_bonus_tiers = [{ min_amount: 1, bonus_percent: 10 }]
+    response.data.recharge_bonus_mode = 'discount'
+    const wrapper = await mountRecharge(response)
+    wrapper.getComponent(AmountInput).vm.$emit('update:modelValue', 2.235)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="recharge-discount-row"]').text()).toContain('0.223')
+    expect(wrapper.get('button.btn').text()).toContain('2.012')
+    wrapper.unmount()
+  })
+
+  it('applies channel limits to the fee-inclusive price', async () => {
+    const wrapper = await mountRecharge(currencyCheckout('JPY', 1, 10))
+    wrapper.getComponent(AmountInput).vm.$emit('update:modelValue', 10)
+    await flushPromises()
+    expect(wrapper.getComponent(AmountInput).props('amounts')).not.toContain(10)
+    expect(wrapper.text()).toContain('payment.amountNoMethod')
+    expect(wrapper.get('button.btn').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('offers an input below the channel minimum when its fee brings the total into range', async () => {
+    const response = currencyCheckout('JPY', 1, 11)
+    response.data.methods.stripe!.single_min = 11
+    const wrapper = await mountRecharge(response)
+    expect(wrapper.getComponent(AmountInput).props('amounts')).toContain(10)
+    expect(wrapper.getComponent(AmountInput).props('min')).toBe(0)
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['', 'payment.rechargeCurrencyMissing'],
+    ['KWD', 'payment.rechargeNoMatchingMethod'],
+  ])('explains why a recharge in "%s" has no quotation', async (currency, message) => {
+    const wrapper = await mountRecharge(checkoutInfoFixture({ balance_recharge_currency: currency }))
+    expect(wrapper.text()).toContain(message)
+    expect(wrapper.findComponent(AmountInput).exists()).toBe(false)
+    expect(wrapper.find('button.btn').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each(['wxpay', 'alipay'])('refreshes a rejected mobile %s QR quote before allowing another payment', async method => {
+    const wrapper = await mountRecharge(checkoutInfoFixture({
+      methods: { [method]: checkoutInfoFixture().data.methods.wxpay! },
+    }))
+    createOrder.mockRejectedValueOnce({ reason: 'PAYMENT_GATEWAY_ERROR' })
+      .mockRejectedValueOnce({ reason: 'RECHARGE_CURRENCY_CHANGED' })
+    getCheckoutInfo.mockResolvedValueOnce(currencyCheckout('USD'))
+    wrapper.getComponent(AmountInput).vm.$emit('update:modelValue', 10)
+    await flushPromises()
+    await wrapper.get('button.btn').trigger('click')
+    await flushPromises()
+    expect(createOrder.mock.calls.map(([order]) => [order.payment_type, order.is_mobile, order.expected_recharge_currency]))
+      .toEqual([[method, true, 'CNY'], [method, false, 'CNY']])
+    expect(getCheckoutInfo).toHaveBeenCalledTimes(2)
+    expect(wrapper.getComponent(AmountInput).props('currency')).toBe('USD')
+    expect(wrapper.getComponent(AmountInput).props('modelValue')).toBeNull()
+    expect(wrapper.get('button.btn').attributes('disabled')).toBeDefined()
+    expect(showError).toHaveBeenLastCalledWith('payment.rechargeQuoteChanged')
+    wrapper.unmount()
+  })
+
+  it.each([true, false])('requires a fresh confirmation after currency rejection (reload succeeds: %s)', async (success) => {
+    const wrapper = await mountRecharge(currencyCheckout('USD'))
+    createOrder.mockRejectedValueOnce({ reason: 'RECHARGE_CURRENCY_CHANGED' })
+    if (success) getCheckoutInfo.mockResolvedValueOnce(currencyCheckout('JPY'))
+    else getCheckoutInfo.mockRejectedValueOnce(new Error('offline'))
+    wrapper.getComponent(AmountInput).vm.$emit('update:modelValue', 10)
+    await flushPromises()
+    await wrapper.get('button.btn').trigger('click')
+    await flushPromises()
+    expect(createOrder).toHaveBeenCalledTimes(1)
+    expect(createOrder.mock.calls[0]?.[0]?.expected_recharge_currency).toBe('USD')
+    expect(getCheckoutInfo).toHaveBeenCalledTimes(2)
+    if (success) {
+      expect(wrapper.getComponent(AmountInput).props('currency')).toBe('JPY')
+      expect(wrapper.getComponent(AmountInput).props('modelValue')).toBeNull()
+      expect(wrapper.get('button.btn').attributes('disabled')).toBeDefined()
+    } else {
+      expect(wrapper.text()).toContain('payment.rechargeQuoteReadFailed')
+      expect(wrapper.find('button.btn').exists()).toBe(false)
+    }
+    wrapper.unmount()
   })
 })
 
@@ -532,6 +661,7 @@ describe('PaymentView payment recovery', () => {
           single_max: 0,
           fee_rate: 0,
           available: true,
+          currency: 'CNY',
           display_name: 'LDC Pay',
         },
       },

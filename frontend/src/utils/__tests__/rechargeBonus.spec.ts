@@ -104,6 +104,7 @@ describe('rechargeBonus helpers', () => {
     // 币种精度：JPY 无小数
     expect(quoteRechargeBonus([{ min_amount: 1, bonus_percent: 15 }], 101, { mode: 'discount' }).payBase).toBe(85.85)
     expect(quoteRechargeBonus([{ min_amount: 1, bonus_percent: 15 }], 101, { mode: 'discount', currencyDigits: 0 }).payBase).toBe(86)
+    expect(quoteRechargeBonus([{ min_amount: 1, bonus_percent: 10 }], 2.235, { mode: 'discount', currencyDigits: 3 }).payBase).toBe(2.012)
     // 折扣 ≥ 100% 视为无优惠（fail-safe）
     expect(quoteRechargeBonus([{ min_amount: 1, bonus_percent: 100 }], 100, { mode: 'discount' })).toMatchObject({ percent: 0, payBase: 100, credited: 100 })
     // 未命中

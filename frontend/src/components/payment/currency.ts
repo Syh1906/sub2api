@@ -31,6 +31,16 @@ export function currencySymbol(currency?: string | null): string {
   return PAYMENT_CURRENCY_SYMBOLS[normalized] || normalized
 }
 
+// 支付渠道精度与服务端 CurrencyMaxFractionDigits 一致，包括 ISK、UGX 的整额限制。
+const wholeUnitCurrencies = new Set('BIF CLP DJF GNF JPY KMF KRW MGA PYG RWF VND VUV XAF XOF XPF ISK UGX'.split(' '))
+const threeDecimalCurrencies = new Set('BHD IQD JOD KWD LYD OMR TND'.split(' '))
+
+export function rechargeCurrencyFractionDigits(currency?: string | null): number {
+  const code = normalizePaymentCurrency(currency)
+  if (wholeUnitCurrencies.has(code)) return 0
+  return threeDecimalCurrencies.has(code) ? 3 : 2
+}
+
 function paymentCurrencyFractionDigits(currency: string): number {
   try {
     return new Intl.NumberFormat(undefined, {
@@ -42,18 +52,18 @@ function paymentCurrencyFractionDigits(currency: string): number {
   }
 }
 
-export function formatPaymentAmount(amount: number, currency?: string | null, locale?: string): string {
+export function formatPaymentAmount(amount: number, currency?: string | null, locale?: string, fractionDigits?: number): string {
   const normalized = normalizePaymentCurrency(currency)
-  const fractionDigits = paymentCurrencyFractionDigits(normalized)
+  const digits = fractionDigits ?? paymentCurrencyFractionDigits(normalized)
   try {
     return new Intl.NumberFormat(locale || undefined, {
       style: 'currency',
       currency: normalized,
       currencyDisplay: 'narrowSymbol',
-      minimumFractionDigits: fractionDigits,
-      maximumFractionDigits: fractionDigits,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
     }).format(Number.isFinite(amount) ? amount : 0)
   } catch {
-    return `${normalized} ${(Number.isFinite(amount) ? amount : 0).toFixed(fractionDigits)}`
+    return `${normalized} ${(Number.isFinite(amount) ? amount : 0).toFixed(digits)}`
   }
 }

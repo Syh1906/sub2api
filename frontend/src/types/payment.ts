@@ -68,6 +68,7 @@ export interface MethodLimitsResponse {
 
 /** Response from /payment/checkout-info API — single call for the payment page */
 export interface CheckoutInfoResponse {
+  balance_recharge_currency?: string
   methods: Record<string, MethodLimit>
   global_min: number
   global_max: number
@@ -181,6 +182,7 @@ export interface ProviderInstance {
 // ==================== Request / Response ====================
 
 export interface CreateOrderRequest {
+  expected_recharge_currency?: string
   amount: number
   payment_type: string
   order_type: string
