@@ -289,6 +289,19 @@ export function buildAuthSourceDefaultsState(
   }, {} as AuthSourceDefaultsState);
 }
 
+const siteSettingKeys = [
+  "registration_enabled", "site_name", "site_subtitle", "frontend_url",
+  "api_base_url", "doc_url", "contact_info",
+] as const;
+type SiteSettings = Pick<SystemSettings, (typeof siteSettingKeys)[number]>;
+
+// 其他管理员可以单独更新站点设置；保存整组表单时仅提交本次编辑的站点字段。
+export function changedSiteSettings(current: SiteSettings, saved: Partial<SiteSettings> = {}): Partial<SiteSettings> {
+  return Object.fromEntries(
+    siteSettingKeys.filter(key => current[key] !== saved[key]).map(key => [key, current[key]]),
+  );
+}
+
 export function appendAuthSourceDefaultsToUpdateRequest(
   payload: UpdateSettingsRequest,
   authSourceDefaults: AuthSourceDefaultsState,

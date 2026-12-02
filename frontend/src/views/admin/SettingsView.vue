@@ -8944,6 +8944,7 @@ import { useI18n } from "vue-i18n";
 import { adminAPI } from "@/api";
 import {
   appendAuthSourceDefaultsToUpdateRequest,
+  changedSiteSettings,
   buildAuthSourceDefaultsState,
   normalizeAccountSchedulingThresholdsMap,
   normalizePlatformQuotasMap,
@@ -9133,7 +9134,7 @@ const { copyToClipboard } = useClipboard();
 
 const loading = ref(true);
 const loadFailed = ref(false);
-let savedSiteName = "";
+let savedSiteSettings: ReturnType<typeof changedSiteSettings> = {};
 
 const saving = ref(false);
 const testingSmtp = ref(false);
@@ -11010,9 +11011,9 @@ const claudeSyncedVersionLabel = computed(() => {
   });
 });
 
-function syncSiteName(settings: SystemSettings) {
-  savedSiteName = settings.site_name_configured === false ? "" : settings.site_name;
-  form.site_name = savedSiteName;
+function syncSiteSettings(settings: SystemSettings) {
+  form.site_name = settings.site_name_configured === false ? "" : settings.site_name;
+  savedSiteSettings = changedSiteSettings(form);
 }
 
 async function loadSettings() {
@@ -11028,7 +11029,7 @@ async function loadSettings() {
         (form as Record<string, unknown>)[key] = value;
       }
     }
-    syncSiteName(settings);
+    syncSiteSettings(settings);
     // For this optional override, null explicitly selects per-account rates.
     if (settings.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;
@@ -11450,7 +11451,7 @@ async function saveSettings() {
     }
 
     const payload: UpdateSettingsRequest = {
-      registration_enabled: form.registration_enabled,
+      ...changedSiteSettings(form, savedSiteSettings),
       email_verify_enabled: form.email_verify_enabled,
       registration_email_suffix_whitelist:
         registrationEmailSuffixWhitelistTags.value.map((suffix) =>
@@ -11487,12 +11488,7 @@ async function saveSettings() {
       default_subscriptions: normalizedDefaultSubscriptions,
       force_email_on_third_party_signup: form.force_email_on_third_party_signup,
       default_user_rpm_limit: form.default_user_rpm_limit,
-      ...(form.site_name !== savedSiteName ? { site_name: form.site_name } : {}),
       site_logo: form.site_logo,
-      site_subtitle: form.site_subtitle,
-      api_base_url: form.api_base_url,
-      contact_info: form.contact_info,
-      doc_url: form.doc_url,
       home_content: form.home_content,
       compact_home_enabled: form.compact_home_enabled,
       backend_mode_enabled: form.backend_mode_enabled,
@@ -11501,7 +11497,6 @@ async function saveSettings() {
       table_page_size_options: form.table_page_size_options,
       custom_menu_items: form.custom_menu_items,
       custom_endpoints: form.custom_endpoints,
-      frontend_url: form.frontend_url,
       smtp_host: form.smtp_host,
       smtp_port: form.smtp_port,
       smtp_username: form.smtp_username,
@@ -11825,7 +11820,7 @@ async function saveSettings() {
         (form as Record<string, unknown>)[key] = value;
       }
     }
-    syncSiteName(updated);
+    syncSiteSettings(updated);
     if (updated.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;
     }

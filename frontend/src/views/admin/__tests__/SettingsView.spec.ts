@@ -765,7 +765,9 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(updateSettings).toHaveBeenCalledWith(
       expect.objectContaining({ compact_home_enabled: true }),
     );
-    expect(updateSettings.mock.calls[0][0]).not.toHaveProperty("site_name");
+    for (const key of ["registration_enabled", "site_name", "site_subtitle", "frontend_url", "api_base_url", "doc_url", "contact_info"]) {
+      expect(updateSettings.mock.calls[0][0]).not.toHaveProperty(key);
+    }
   });
 
   it("renders panel rate limit card and saves settings", async () => {

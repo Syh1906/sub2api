@@ -37,6 +37,12 @@
 
 ## 自有功能与修复
 
+### 站点设置的局部更新
+
+管理员可通过 `PATCH /api/v1/admin/settings/site` 在同一次请求中修改 `registration_enabled`、`site_name`、`site_subtitle`、`frontend_url`、`api_base_url`、`doc_url` 或 `contact_info`。注册开关使用 JSON 布尔值，其余字段使用字符串。传入空字符串可清空相应文本；省略的字段保留数据库原值。原生管理表单继续使用整组保存接口，并在提交时省略比对后未编辑的站点字段。
+
+服务先校验全部字段，再用一条数据库语句写入提交的键。其他设置的值和更新时间都会保留。隔离 PostgreSQL 回归覆盖一位管理员正在保存会话绑定、另一位同时保存注册开关的情况。无需数据库迁移。[字段校验与写入](../backend/internal/service/setting_site.go) · [并发保存用例](../backend/internal/integration/site_settings_postgres_test.go)
+
 ### 公开站名的配置状态
 
 公开设置、首屏注入数据和管理员设置响应增加只读布尔字段 `site_name_configured`。新安装或清空站名时该字段为 `false`，`site_name` 仍返回内置名称 `Sub2API`。已存储的非空站名均为 `true`，包括与内置名称完全相同的值。设置客户端可据此展示自己的默认站名。现有数据无需迁移，修改其他设置时应省略 `site_name` 以保留原值。[公开设置](../backend/internal/service/setting_public.go) · [管理端部分更新用例](../backend/internal/handler/admin/setting_handler_partial_payload_test.go)
