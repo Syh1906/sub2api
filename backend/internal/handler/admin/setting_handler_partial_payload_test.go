@@ -3,6 +3,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -202,4 +203,31 @@ func TestUpdateSettingsSubscriptionEnabledIsWritableAndKeptWhenOmitted(t *testin
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "false", repo.values[service.SettingKeySubscriptionEnabled],
 		"a payload without subscription_enabled must not flip the stored value back to true")
+}
+
+func TestUpdateSettingsSiteNameConfigured(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	for _, step := range []struct {
+		body       map[string]any
+		configured bool
+	}{
+		{map[string]any{"site_subtitle": "Subtitle"}, false},
+		{map[string]any{"site_name": "Sub2API"}, true},
+		{map[string]any{"site_subtitle": "Updated"}, true},
+		{map[string]any{"site_name": ""}, false},
+	} {
+		rec := doUpdateSettings(t, h, step.body, nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var response struct {
+			Data struct {
+				SiteName           string `json:"site_name"`
+				SiteNameConfigured *bool  `json:"site_name_configured"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+		require.Equal(t, "Sub2API", response.Data.SiteName)
+		require.NotNil(t, response.Data.SiteNameConfigured)
+		require.Equal(t, step.configured, *response.Data.SiteNameConfigured)
+		require.Equal(t, step.configured, repo.values[service.SettingKeySiteName] != "")
+	}
 }

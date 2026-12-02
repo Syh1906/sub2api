@@ -9133,6 +9133,8 @@ const { copyToClipboard } = useClipboard();
 
 const loading = ref(true);
 const loadFailed = ref(false);
+let savedSiteName = "";
+
 const saving = ref(false);
 const testingSmtp = ref(false);
 const sendingTestEmail = ref(false);
@@ -11008,6 +11010,11 @@ const claudeSyncedVersionLabel = computed(() => {
   });
 });
 
+function syncSiteName(settings: SystemSettings) {
+  savedSiteName = settings.site_name_configured === false ? "" : settings.site_name;
+  form.site_name = savedSiteName;
+}
+
 async function loadSettings() {
   loading.value = true;
   loadFailed.value = false;
@@ -11021,6 +11028,7 @@ async function loadSettings() {
         (form as Record<string, unknown>)[key] = value;
       }
     }
+    syncSiteName(settings);
     // For this optional override, null explicitly selects per-account rates.
     if (settings.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;
@@ -11479,7 +11487,7 @@ async function saveSettings() {
       default_subscriptions: normalizedDefaultSubscriptions,
       force_email_on_third_party_signup: form.force_email_on_third_party_signup,
       default_user_rpm_limit: form.default_user_rpm_limit,
-      site_name: form.site_name,
+      ...(form.site_name !== savedSiteName ? { site_name: form.site_name } : {}),
       site_logo: form.site_logo,
       site_subtitle: form.site_subtitle,
       api_base_url: form.api_base_url,
@@ -11817,6 +11825,7 @@ async function saveSettings() {
         (form as Record<string, unknown>)[key] = value;
       }
     }
+    syncSiteName(updated);
     if (updated.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;
     }

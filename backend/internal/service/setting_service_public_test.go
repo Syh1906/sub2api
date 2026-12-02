@@ -334,3 +334,29 @@ func TestSettingService_GetPublicSettings_MCPEnabledFollowsExplicitPublicURL(t *
 		require.Contains(t, string(encoded), fmt.Sprintf(`"mcp_enabled":%t`, tc.want))
 	}
 }
+
+func TestSettingService_SiteNameConfigured(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name       string
+		values     map[string]string
+		want       string
+		configured bool
+	}{
+		{"missing", map[string]string{}, "Sub2API", false},
+		{"cleared", map[string]string{SettingKeySiteName: ""}, "Sub2API", false},
+		{"explicit built-in name", map[string]string{SettingKeySiteName: "Sub2API"}, "Sub2API", true},
+		{"custom", map[string]string{SettingKeySiteName: "Example Gateway"}, "Example Gateway", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewSettingService(&settingPublicRepoStub{values: tc.values}, &config.Config{})
+			public, err := svc.GetPublicSettings(ctx)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, public.SiteName)
+			require.Equal(t, tc.configured, public.SiteNameConfigured)
+			injected, err := svc.GetPublicSettingsForInjection(ctx)
+			require.NoError(t, err)
+			require.Equal(t, tc.configured, injected.(*PublicSettingsInjectionPayload).SiteNameConfigured)
+		})
+	}
+}

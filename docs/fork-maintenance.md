@@ -29,6 +29,10 @@
 
 ## 自有功能与修复
 
+### 公开站名的配置状态
+
+公开设置、首屏注入数据和管理员设置响应增加只读布尔字段 `site_name_configured`。新安装或清空站名时该字段为 `false`，`site_name` 仍返回内置名称 `Sub2API`。已存储的非空站名均为 `true`，包括与内置名称完全相同的值。设置客户端可据此展示自己的默认站名。现有数据无需迁移，修改其他设置时应省略 `site_name` 以保留原值。[公开设置](../backend/internal/service/setting_public.go) · [管理端部分更新用例](../backend/internal/handler/admin/setting_handler_partial_payload_test.go)
+
 ### 普通 OpenAI 分组的标准视频任务
 
 运营者可通过账号管理 API，在使用自定义 `base_url` 的 OpenAI API Key 账号的 `credentials.openai_capabilities` 中加入 `standard_videos`。上游须接受标准 `/v1/videos`，并在成功结果中返回整数 `usage.completion_tokens`。分组须允许媒体生成，并为对应模型在分组或渠道价目中配置固定的每输出 token 单价。方舟原生账号继续使用 `seedance` 和原生任务路径。

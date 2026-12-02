@@ -751,6 +751,7 @@ describe("admin SettingsView payment visible method controls", () => {
   });
 
   it("submits the compact home page toggle", async () => {
+    getSettings.mockResolvedValue({ ...baseSettingsResponse, site_name_configured: false });
     const wrapper = mountView();
     await flushPromises();
 
@@ -764,6 +765,7 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(updateSettings).toHaveBeenCalledWith(
       expect.objectContaining({ compact_home_enabled: true }),
     );
+    expect(updateSettings.mock.calls[0][0]).not.toHaveProperty("site_name");
   });
 
   it("renders panel rate limit card and saves settings", async () => {

@@ -482,6 +482,7 @@ export interface SystemSettings {
   auth_source_default_dingtalk_platform_quotas?: DefaultPlatformQuotasMap;
   // OEM settings
   site_name: string;
+  site_name_configured?: boolean;
   site_logo: string;
   site_subtitle: string;
   api_base_url: string;
