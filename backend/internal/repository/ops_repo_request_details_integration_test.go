@@ -17,7 +17,7 @@ func TestOpsRequestLookupByCustomerOrBillingID(t *testing.T) {
 	client := testEntClient(t)
 	user := mustCreateUser(t, client, &service.User{})
 	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID})
-	account := mustCreateAccount(t, client, &service.Account{Platform: service.PlatformOpenAI})
+	account := mustCreateAccount(t, client, &service.Account{Name: "request-lookup", Platform: service.PlatformOpenAI})
 	t.Cleanup(func() {
 		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM api_keys WHERE id = $1", key.ID)
 		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM accounts WHERE id = $1", account.ID)
