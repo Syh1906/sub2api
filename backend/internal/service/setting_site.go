@@ -19,10 +19,10 @@ var siteSettingTextLimits = map[string]int{
 func (s *SettingService) PatchSiteSettings(ctx context.Context, fields map[string]any) error {
 	updates := make(map[string]string, len(fields))
 	for key, field := range fields {
-		if key == SettingKeyRegistrationEnabled {
+		if key == SettingKeyRegistrationEnabled || key == SettingKeyModelPlazaEnabled || key == SettingKeyModelPlazaRequireAuth {
 			enabled, ok := field.(bool)
 			if !ok {
-				return infraerrors.BadRequest("INVALID_SITE_SETTING", "registration_enabled must be a boolean")
+				return infraerrors.BadRequest("INVALID_SITE_SETTING", key+" must be a boolean")
 			}
 			updates[key] = strconv.FormatBool(enabled)
 			continue

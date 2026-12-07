@@ -67,7 +67,11 @@ func (r *opsRepository) ListRequestDetails(ctx context.Context, filter *service.
 			addCondition(fmt.Sprintf("%s = $%d", modelColumn, len(args)+1), model)
 		}
 		if requestID := strings.TrimSpace(filter.RequestID); requestID != "" {
-			addCondition(fmt.Sprintf("%s = $%d", requestColumn, len(args)+1), requestID)
+			if filter.CustomerView {
+				addCondition(fmt.Sprintf("customer_request_id = $%d", len(args)+1), requestID)
+			} else {
+				addCondition(fmt.Sprintf("(request_id = $%[1]d OR customer_request_id = $%[1]d)", len(args)+1), requestID)
+			}
 		}
 		if q := strings.TrimSpace(filter.Query); q != "" {
 			like := "%" + strings.ToLower(q) + "%"

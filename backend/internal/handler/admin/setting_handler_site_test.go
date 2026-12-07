@@ -32,7 +32,13 @@ func TestPatchSiteSettingsWritesOnlySubmittedKeys(t *testing.T) {
 	require.Equal(t, "true", repo.values[service.SettingKeySessionBindingEnabled])
 	require.Equal(t, 1, refreshed)
 
+	require.Equal(t, http.StatusOK, patch(`{"model_plaza_enabled":true}`))
+	require.Equal(t, http.StatusOK, patch(`{"model_plaza_require_auth":false}`))
+	require.Equal(t, map[string]string{service.SettingKeyModelPlazaRequireAuth: "false"}, repo.lastUpdates)
+	require.Equal(t, "true", repo.values[service.SettingKeyModelPlazaEnabled])
+
 	for _, body := range []string{
+		`{"model_plaza_enabled":true,"model_plaza_require_auth":null}`,
 		`{"registration_enabled":true,"step_up_enabled":false}`,
 		`{"registration_enabled":"true"}`, `{"registration_enabled":null}`, `{"site_name":123}`,
 		`{"frontend_url":"https://example.test/#fragment"}`, `{"api_base_url":"file:///wrong"}`, `{"doc_url":"https://user@example.test"}`,
@@ -43,5 +49,5 @@ func TestPatchSiteSettingsWritesOnlySubmittedKeys(t *testing.T) {
 		require.Nil(t, repo.lastUpdates, body)
 	}
 	require.Equal(t, "false", repo.values[service.SettingKeyRegistrationEnabled])
-	require.Equal(t, 1, refreshed)
+	require.Equal(t, 3, refreshed)
 }

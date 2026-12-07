@@ -30,6 +30,8 @@ func TestUpdateSettingsPartialPayloadKeepsUnsentKeys(t *testing.T) {
 	rec := doUpdateSettings(t, h, map[string]any{"risk_control_enabled": true}, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 
+	require.NotContains(t, repo.lastUpdates, service.SettingKeyModelPlazaEnabled)
+	require.NotContains(t, repo.lastUpdates, service.SettingKeyModelPlazaRequireAuth)
 	require.Equal(t, "true", repo.values[service.SettingKeyRiskControlEnabled],
 		"the field the caller actually sent must be written")
 

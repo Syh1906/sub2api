@@ -291,7 +291,7 @@ export function buildAuthSourceDefaultsState(
 
 const siteSettingKeys = [
   "registration_enabled", "site_name", "site_subtitle", "frontend_url",
-  "api_base_url", "doc_url", "contact_info",
+  "api_base_url", "doc_url", "contact_info", "model_plaza_enabled", "model_plaza_require_auth",
 ] as const;
 type SiteSettings = Pick<SystemSettings, (typeof siteSettingKeys)[number]>;
 

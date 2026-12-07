@@ -441,7 +441,7 @@ var settingKeyJSONAliases = map[string]string{
 // UpdateSettingsRequest to the setting key each one writes. Resolved once from
 // the struct tags so new fields are covered without touching this file.
 //
-// Pointer-typed fields are deliberately excluded: they already carry their own
+// Most pointer fields are excluded: they already carry their own
 // "omitted = keep the stored value" merge in UpdateSettings, and some of them
 // rely on being rewritten on every save to re-normalize fail-closed security
 // state (see TestUpdateSettingsMalformedForwardedClientIPHeadersRemainFailClosedWhenOmitted).
@@ -466,6 +466,9 @@ func buildSettingKeyByJSONName() map[string]string {
 		}
 		out[name] = name
 	}
+	// These switches can also be patched independently while a full save is in flight.
+	out[service.SettingKeyModelPlazaEnabled] = service.SettingKeyModelPlazaEnabled
+	out[service.SettingKeyModelPlazaRequireAuth] = service.SettingKeyModelPlazaRequireAuth
 	return out
 }
 

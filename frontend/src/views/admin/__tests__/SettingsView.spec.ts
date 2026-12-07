@@ -765,7 +765,7 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(updateSettings).toHaveBeenCalledWith(
       expect.objectContaining({ compact_home_enabled: true }),
     );
-    for (const key of ["registration_enabled", "site_name", "site_subtitle", "frontend_url", "api_base_url", "doc_url", "contact_info"]) {
+    for (const key of ["registration_enabled", "site_name", "site_subtitle", "frontend_url", "api_base_url", "doc_url", "contact_info", "model_plaza_enabled", "model_plaza_require_auth"]) {
       expect(updateSettings.mock.calls[0][0]).not.toHaveProperty(key);
     }
   });
