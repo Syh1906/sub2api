@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"time"
@@ -29,7 +30,7 @@ func resolveAccountStatsCost(
 	billingService *BillingService,
 	accountID int64,
 	groupID int64,
-	upstreamModel string,
+	routedPlatform, upstreamModel string,
 	tokens UsageTokens,
 	requestCount int,
 	totalCost float64,
@@ -52,6 +53,9 @@ func resolveAccountStatsCost(
 	}
 
 	platform := channelService.GetGroupPlatform(ctx, groupID)
+	if platform == PlatformComposite && routedPlatform != "" {
+		platform = routedPlatform
+	}
 
 	// 优先级 1：自定义规则（始终尝试）
 	if cost := tryCustomRules(channel, accountID, groupID, platform, upstreamModel, tokens, requestCount, reasoningEffort); cost != nil {
@@ -277,8 +281,8 @@ func applyAccountStatsCost(
 	ctx context.Context,
 	usageLog *UsageLog,
 	cs *ChannelService, bs *BillingService,
-	accountID int64, groupID int64,
-	upstreamModel, requestedModel string,
+	account *Account, groupID int64,
+	routedPlatform, upstreamModel, requestedModel string,
 	tokens UsageTokens,
 	totalCost float64,
 	pricingAt time.Time,
@@ -301,8 +305,12 @@ func applyAccountStatsCost(
 	if usageLog != nil && usageLog.ReasoningEffort != nil {
 		reasoningEffort = *usageLog.ReasoningEffort
 	}
+	// 异步记账优先使用请求分流时记录的平台。同步调用也可从路由上下文或已选账号确定平台。
+	if routedPlatform == "" {
+		routedPlatform = cmp.Or(QuotaPlatform(ctx, nil), account.Platform)
+	}
 	usageLog.AccountStatsCost = resolveAccountStatsCost(
-		ctx, cs, bs, accountID, groupID, model, tokens, requestCount, totalCost, serviceTier, pricingAt, longContextPricingEnabled, upstreamPriceFactor, reasoningEffort,
+		ctx, cs, bs, account.ID, groupID, routedPlatform, model, tokens, requestCount, totalCost, serviceTier, pricingAt, longContextPricingEnabled, upstreamPriceFactor, reasoningEffort,
 	)
 }
 
