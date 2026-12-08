@@ -302,6 +302,29 @@ export function changedSiteSettings(current: SiteSettings, saved: Partial<SiteSe
   );
 }
 
+// These fields also have an independent PATCH entry point. Snapshot their values,
+// including array contents, so editing an unrelated setting cannot restore a stale value.
+const patchableSectionFields = [
+  "home_content", "table_default_page_size", "table_page_size_options",
+  "login_agreement_enabled", "login_agreement_mode", "login_agreement_updated_at", "login_agreement_documents",
+  "default_concurrency", "default_balance", "default_user_rpm_limit", "registration_email_suffix_whitelist",
+  "email_verify_enabled", "password_reset_enabled", "invitation_code_enabled", "promo_code_enabled", "totp_enabled", "passkey_enabled",
+  "allow_ungrouped_key_scheduling", "enable_model_fallback", "fallback_model_openai", "fallback_model_anthropic",
+  "fallback_model_gemini", "fallback_model_antigravity", "available_channels_enabled", "channel_monitor_enabled",
+  "balance_low_notify_enabled", "subscription_expiry_notify_enabled", "hide_ccs_import_button",
+  "smtp_host", "smtp_port", "smtp_username", "smtp_from_email", "smtp_from_name", "smtp_use_tls",
+] as const;
+
+export function snapshotSectionFields(settings: Pick<SystemSettings,(typeof patchableSectionFields)[number]>) {
+  return new Map(patchableSectionFields.map(key => [key,JSON.stringify(settings[key])] as const));
+}
+
+export function omitUnchangedSectionFields(payload: UpdateSettingsRequest, saved: ReturnType<typeof snapshotSectionFields>) {
+  for (const key of patchableSectionFields) {
+    if (saved.get(key) === JSON.stringify(payload[key])) delete payload[key];
+  }
+}
+
 export function appendAuthSourceDefaultsToUpdateRequest(
   payload: UpdateSettingsRequest,
   authSourceDefaults: AuthSourceDefaultsState,

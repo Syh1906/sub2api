@@ -120,6 +120,16 @@ func (s *RedeemCodeRepoSuite) TestGetByCode_NotFound() {
 
 // --- Delete ---
 
+func (s *RedeemCodeRepoSuite) TestDeletePreservesClaimedRecord() {
+	owner := s.createUser("redeem-owner@example.test")
+	claimed, err := s.client.RedeemCode.Create().SetCode("CLAIMED").SetType(service.RedeemTypeBalance).SetValue(0.125).SetStatus(service.StatusUsed).SetUsedBy(owner.ID).SetUsedAt(time.Now()).Save(s.ctx)
+	s.Require().NoError(err)
+	s.Require().ErrorIs(s.repo.Delete(s.ctx, claimed.ID), service.ErrRedeemCodeUsed)
+	stored, err := s.repo.GetByID(s.ctx, claimed.ID)
+	s.Require().NoError(err)
+	s.Require().Equal(owner.ID, *stored.UsedBy)
+}
+
 func (s *RedeemCodeRepoSuite) TestDelete() {
 	created, err := s.client.RedeemCode.Create().
 		SetCode("TO-DELETE").

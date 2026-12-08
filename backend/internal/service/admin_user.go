@@ -1302,7 +1302,11 @@ func (s *adminServiceImpl) GenerateRedeemCodes(ctx context.Context, input *Gener
 }
 
 func (s *adminServiceImpl) DeleteRedeemCode(ctx context.Context, id int64) error {
-	return s.redeemCodeRepo.Delete(ctx, id)
+	err := s.redeemCodeRepo.Delete(ctx, id)
+	if errors.Is(err, ErrRedeemCodeNotFound) {
+		return nil
+	}
+	return err
 }
 
 func (s *adminServiceImpl) BatchDeleteRedeemCodes(ctx context.Context, ids []int64) (int64, error) {

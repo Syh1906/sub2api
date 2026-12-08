@@ -94,8 +94,22 @@ func (r *redeemCodeRepository) GetByCode(ctx context.Context, code string) (*ser
 }
 
 func (r *redeemCodeRepository) Delete(ctx context.Context, id int64) error {
-	_, err := r.client.RedeemCode.Delete().Where(redeemcode.IDEQ(id)).Exec(ctx)
-	return err
+	deleted, err := r.client.RedeemCode.Delete().Where(
+		redeemcode.IDEQ(id), redeemcode.StatusNEQ(service.StatusUsed),
+		redeemcode.UsedByIsNil(), redeemcode.UsedAtIsNil(),
+	).Exec(ctx)
+	if err != nil || deleted != 0 {
+		return err
+	}
+	// Distinguish an already absent row from a redemption retained for accounting.
+	exists, err := r.client.RedeemCode.Query().Where(redeemcode.IDEQ(id)).Exist(ctx)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return service.ErrRedeemCodeNotFound
+	}
+	return service.ErrRedeemCodeUsed
 }
 
 func (r *redeemCodeRepository) List(ctx context.Context, params pagination.PaginationParams) ([]service.RedeemCode, *pagination.PaginationResult, error) {

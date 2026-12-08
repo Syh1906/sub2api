@@ -8945,6 +8945,8 @@ import { adminAPI } from "@/api";
 import {
   appendAuthSourceDefaultsToUpdateRequest,
   changedSiteSettings,
+  snapshotSectionFields,
+  omitUnchangedSectionFields,
   buildAuthSourceDefaultsState,
   normalizeAccountSchedulingThresholdsMap,
   normalizePlatformQuotasMap,
@@ -9134,6 +9136,7 @@ const { copyToClipboard } = useClipboard();
 
 const loading = ref(true);
 const loadFailed = ref(false);
+let savedSectionFields: ReturnType<typeof snapshotSectionFields> = new Map();
 let savedSiteSettings: ReturnType<typeof changedSiteSettings> = {};
 
 const saving = ref(false);
@@ -11014,6 +11017,7 @@ const claudeSyncedVersionLabel = computed(() => {
 function syncSiteSettings(settings: SystemSettings) {
   form.site_name = settings.site_name_configured === false ? "" : settings.site_name;
   savedSiteSettings = changedSiteSettings(form);
+  savedSectionFields = snapshotSectionFields(form);
 }
 
 async function loadSettings() {
@@ -11808,6 +11812,7 @@ async function saveSettings() {
       form.account_scheduling_thresholds,
     );
     appendAuthSourceDefaultsToUpdateRequest(payload, authSourceDefaults);
+    omitUnchangedSectionFields(payload, savedSectionFields);
 
     const updated = await settingsStepUp.run(() =>
       adminAPI.settings.updateSettings(payload),

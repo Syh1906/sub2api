@@ -19,12 +19,26 @@ var siteSettingTextLimits = map[string]int{
 func (s *SettingService) PatchSiteSettings(ctx context.Context, fields map[string]any) error {
 	updates := make(map[string]string, len(fields))
 	for key, field := range fields {
-		if key == SettingKeyRegistrationEnabled || key == SettingKeyModelPlazaEnabled || key == SettingKeyModelPlazaRequireAuth {
+		if siteSettingFlags[key] {
 			enabled, ok := field.(bool)
 			if !ok {
 				return infraerrors.BadRequest("INVALID_SITE_SETTING", key+" must be a boolean")
 			}
+			if enabled && key == SettingKeyTotpEnabled && (s.cfg == nil || !s.IsTotpEncryptionKeyConfigured()) {
+				return invalidSectionField(key)
+			}
+			if enabled && key == SettingKeyPasskeyEnabled {
+				if configured, _, _ := s.PasskeyConfiguration(); !configured {
+					return invalidSectionField(key)
+				}
+			}
 			updates[key] = strconv.FormatBool(enabled)
+			continue
+		}
+		if handled, err := encodeSectionSetting(updates, key, field); handled {
+			if err != nil {
+				return err
+			}
 			continue
 		}
 		limit, supported := siteSettingTextLimits[key]

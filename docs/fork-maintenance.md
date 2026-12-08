@@ -53,6 +53,16 @@
 
 服务先校验全部字段，再用一条数据库语句写入提交的键。其他设置的值和更新时间都会保留。隔离 PostgreSQL 回归覆盖一位管理员正在保存会话绑定、另一位同时保存注册开关的情况。无需数据库迁移。[字段校验与写入](../backend/internal/service/setting_site.go) · [并发保存用例](../backend/internal/integration/site_settings_postgres_test.go)
 
+同一接口也接受登录协议、客户默认值、注册与找回密码开关、备用模型、可见功能、表格分页和 SMTP 字段。布尔开关使用 JSON 布尔值，分页选项与邮箱后缀使用数组，协议文档使用含 `id`、`title`、`content_md` 的对象数组。只有部署已配置对应密钥或 WebAuthn 来源时才能打开 TOTP 或通行密钥。SMTP 密码省略或传空字符串均保留原值。原生设置页比较加载时和提交时的值，也会省略未编辑的这些字段。[字段类型与校验](../backend/internal/service/setting_sections.go)
+
+### 会话撤销、兑换记录与用量清理
+
+用户撤销所有会话后，原访问凭据和刷新凭据均失效。迁移 259 为已有账户设置初始会话版本 0，正常升级保留这些账户的现有会话。撤销时数据库仅递增该账户的版本，新的登录凭据使用新版本。[会话撤销](../backend/internal/service/auth_service.go) · [数据库迁移](../backend/migrations/259_user_session_version.sql)
+
+管理员删除兑换码时，数据库同时检查该码的领取状态和领取记录。单笔删除已领取的码返回冲突，批量回执只统计实际删除的行。CSV 保留兑换面额的小数精度，每次最多导出 10000 条，超过时可缩小筛选范围重新导出。[条件删除](../backend/internal/repository/redeem_code_repo.go) · [导出检查](../backend/internal/handler/admin/redeem_export_handler_test.go)
+
+用量清理从所选时区的起始日零点开始，到结束日的下一天零点前为止。夏令时切换日也按该地的实际日期计算。[用量清理](../backend/internal/handler/admin/usage_handler.go)
+
 ### 公开站名的配置状态
 
 公开设置、首屏注入数据和管理员设置响应增加只读布尔字段 `site_name_configured`。新安装或清空站名时该字段为 `false`，`site_name` 仍返回内置名称 `Sub2API`。已存储的非空站名均为 `true`，包括与内置名称完全相同的值。设置客户端可据此展示自己的默认站名。现有数据无需迁移，修改其他设置时应省略 `site_name` 以保留原值。[公开设置](../backend/internal/service/setting_public.go) · [管理端部分更新用例](../backend/internal/handler/admin/setting_handler_partial_payload_test.go)

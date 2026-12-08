@@ -523,7 +523,7 @@ func (h *UsageHandler) CreateCleanupTask(c *gin.Context) {
 		response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
 		return
 	}
-	endTime = endTime.Add(24*time.Hour - time.Nanosecond)
+	endTime = endTime.AddDate(0, 0, 1).Add(-time.Microsecond)
 
 	var requestType *int16
 	stream := req.Stream

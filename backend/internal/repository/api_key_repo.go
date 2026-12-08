@@ -939,6 +939,7 @@ func userEntityToService(u *dbent.User) *service.User {
 		Username:                   u.Username,
 		Notes:                      u.Notes,
 		PasswordHash:               u.PasswordHash,
+		TokenVersion:               u.SessionVersion,
 		Role:                       u.Role,
 		Balance:                    u.Balance,
 		FrozenBalance:              u.FrozenBalance,

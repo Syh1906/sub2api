@@ -179,6 +179,17 @@ type mcpOAuthUserRepo struct {
 	user *User
 }
 
+func (r *mcpOAuthUserRepo) Update(_ context.Context, u *User, fields UserUpdateFields) error {
+	if r.user == nil || r.user.ID != u.ID {
+		return ErrUserNotFound
+	}
+	if fields != (UserUpdateFields{AdvanceSessionVersion: true}) {
+		return errors.New("unexpected fields")
+	}
+	r.user.TokenVersion++
+	return nil
+}
+
 func (r *mcpOAuthUserRepo) GetByID(_ context.Context, id int64) (*User, error) {
 	if r.user == nil || r.user.ID != id {
 		return nil, ErrUserNotFound
@@ -701,7 +712,13 @@ func TestRevokeAllUserTokensAlsoRevokesMCPGrants(t *testing.T) {
 	revoker := &mcpGrantRevokerStub{}
 	auth := &AuthService{userRepo: &mcpOAuthUserRepo{user: &User{ID: 7, Status: StatusActive}}}
 	auth.SetMCPGrantRevoker(revoker)
+	account, err := auth.userRepo.GetByID(context.Background(), 7)
+	require.NoError(t, err)
+	before := resolvedTokenVersion(account)
 	require.NoError(t, auth.RevokeAllUserTokens(context.Background(), 7))
+	account, err = auth.userRepo.GetByID(context.Background(), 7)
+	require.NoError(t, err)
+	require.NotEqual(t, before, resolvedTokenVersion(account))
 	require.Equal(t, []int64{7}, revoker.userIDs)
 	revoker.err = errors.New("database unavailable")
 	require.ErrorIs(t, auth.RevokeAllUserTokens(context.Background(), 7), revoker.err)

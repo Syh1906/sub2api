@@ -467,8 +467,13 @@ func buildSettingKeyByJSONName() map[string]string {
 		out[name] = name
 	}
 	// These switches can also be patched independently while a full save is in flight.
-	out[service.SettingKeyModelPlazaEnabled] = service.SettingKeyModelPlazaEnabled
-	out[service.SettingKeyModelPlazaRequireAuth] = service.SettingKeyModelPlazaRequireAuth
+	for _, key := range []string{
+		service.SettingKeyModelPlazaEnabled, service.SettingKeyModelPlazaRequireAuth,
+		service.SettingKeyPasskeyEnabled, service.SettingKeyAvailableChannelsEnabled, service.SettingKeyChannelMonitorEnabled,
+		service.SettingKeyBalanceLowNotifyEnabled, service.SettingKeySubscriptionExpiryNotifyEnabled,
+	} {
+		out[key] = key
+	}
 	return out
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -400,11 +401,39 @@ func (h *RedeemHandler) Export(c *gin.Context) {
 		search = search[:100]
 	}
 
-	// Get all codes without pagination (use large page size)
-	codes, _, err := h.adminService.ListRedeemCodes(c.Request.Context(), 1, 10000, codeType, status, search, sortBy, sortOrder)
+	const maxExportRows = 10000
+	const pageSize = 1000
+	listPage := func(page int) ([]service.RedeemCode, int64, error) {
+		return h.adminService.ListRedeemCodes(c.Request.Context(), page, pageSize, codeType, status, search, sortBy, sortOrder)
+	}
+	codes, total, err := listPage(1)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if total > maxExportRows {
+		response.BadRequest(c, "Export exceeds 10000 records. Narrow the filters before exporting.")
+		return
+	}
+	for page := 2; int64(len(codes)) < total; page++ {
+		next, currentTotal, err := listPage(page)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		if currentTotal != total || len(next) == 0 {
+			response.Error(c, http.StatusConflict, "Matching records changed. Refresh the list and export again.")
+			return
+		}
+		codes = append(codes, next...)
+	}
+	seen := make(map[int64]struct{}, len(codes))
+	for _, code := range codes {
+		if _, duplicate := seen[code.ID]; duplicate {
+			response.Error(c, http.StatusConflict, "Matching records changed. Refresh the list and export again.")
+			return
+		}
+		seen[code.ID] = struct{}{}
 	}
 
 	// Create CSV buffer
@@ -439,7 +468,7 @@ func (h *RedeemHandler) Export(c *gin.Context) {
 			fmt.Sprintf("%d", code.ID),
 			code.Code,
 			code.Type,
-			fmt.Sprintf("%.2f", code.Value),
+			strconv.FormatFloat(code.Value, 'f', -1, 64),
 			code.Status,
 			usedBy,
 			usedByEmail,

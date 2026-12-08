@@ -246,6 +246,12 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User, field
 		return nil
 	}
 
+	// Session revocation only changes its counter; it must not reconcile email identities or profile data.
+	if fields == (service.UserUpdateFields{AdvanceSessionVersion: true}) {
+		err := clientFromContext(ctx, r.client).User.UpdateOneID(userIn.ID).AddSessionVersion(1).Exec(ctx)
+		return translatePersistenceError(err, service.ErrUserNotFound, nil)
+	}
+
 	// 使用 ent 事务包裹用户更新与 allowed_groups 同步，避免跨层事务不一致。
 	tx, err := r.client.Tx(ctx)
 	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
@@ -293,6 +299,9 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User, field
 	oldEmail := existing.Email
 
 	updateOp := txClient.User.UpdateOneID(userIn.ID)
+	if fields.AdvanceSessionVersion {
+		updateOp.AddSessionVersion(1)
+	}
 	if fields.Email {
 		updateOp = updateOp.SetEmail(userIn.Email)
 	}

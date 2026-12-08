@@ -51,3 +51,22 @@ func TestPatchSiteSettingsWritesOnlySubmittedKeys(t *testing.T) {
 	require.Equal(t, "false", repo.values[service.SettingKeyRegistrationEnabled])
 	require.Equal(t, 3, refreshed)
 }
+
+func TestPatchSettingsKeepsUnsubmittedValues(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{service.SettingKeySMTPPassword: "existing"})
+	patch := func(body string) int {
+		res := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(res)
+		c.Request = httptest.NewRequest(http.MethodPatch, "/api/v1/admin/settings/site", strings.NewReader(body))
+		h.PatchSiteSettings(c)
+		return res.Code
+	}
+	require.Equal(t, http.StatusOK, patch(`{"smtp_from_email":"sender@example.test","smtp_port":2525,"smtp_password":""}`))
+	require.Equal(t, map[string]string{service.SettingKeySMTPFrom: "sender@example.test", service.SettingKeySMTPPort: "2525"}, repo.lastUpdates)
+	require.Equal(t, http.StatusOK, patch(`{"login_agreement_mode":"checkbox","default_balance":0.125,"hide_ccs_import_button":true}`))
+	require.Equal(t, "0.12500000", repo.lastUpdates[service.SettingKeyDefaultBalance])
+	require.Equal(t, http.StatusBadRequest, patch(`{"smtp_port":99999,"home_content":""}`))
+
+	require.Equal(t, "existing", repo.values[service.SettingKeySMTPPassword])
+	require.NotContains(t, repo.values, service.SettingKeyHomeContent)
+}
