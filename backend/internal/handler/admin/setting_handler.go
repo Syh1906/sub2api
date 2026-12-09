@@ -1,10 +1,7 @@
 package admin
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -18,18 +15,6 @@ import (
 
 // semverPattern 预编译 semver 格式校验正则
 var semverPattern = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
-
-// menuItemIDPattern validates custom menu item IDs: alphanumeric, hyphens, underscores only.
-var menuItemIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
-
-// generateMenuItemID generates a short random hex ID for a custom menu item.
-func generateMenuItemID() (string, error) {
-	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("generate menu item ID: %w", err)
-	}
-	return hex.EncodeToString(b), nil
-}
 
 func scopesContainOpenID(scopes string) bool {
 	for _, scope := range strings.Fields(strings.ToLower(strings.TrimSpace(scopes))) {

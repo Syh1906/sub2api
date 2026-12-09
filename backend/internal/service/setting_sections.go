@@ -60,6 +60,17 @@ func encodeSectionSetting(updates map[string]string, key string, field any) (boo
 		return true, nil
 	}
 	switch key {
+	case SettingKeyCustomMenuItems:
+		raw, err := json.Marshal(field)
+		var items []CustomMenuItem
+		if err != nil || json.Unmarshal(raw, &items) != nil || items == nil {
+			return true, invalidSectionField(key)
+		}
+		value, err := EncodeCustomMenuItems(items)
+		if err != nil {
+			return true, err
+		}
+		updates[key] = value
 	case SettingKeyCyberPolicyUserAllowlist:
 		raw, ok := field.(string)
 		if !ok {

@@ -49,6 +49,8 @@
 
 ### 站点设置的局部更新
 
+管理员可通过 `PATCH /api/v1/admin/settings/site` 单独保存 `custom_menu_items`。空数组清空导航。完整设置与局部更新共用菜单校验，保留已有菜单 ID，新增项未指定 ID 时由服务分配。校验失败时本次修改均不写入。[局部更新测试](../backend/internal/handler/admin/setting_handler_site_test.go)
+
 管理员可通过 `PATCH /api/v1/admin/settings/site` 在同一次请求中修改 `registration_enabled`、`site_name`、`site_subtitle`、`frontend_url`、`api_base_url`、`doc_url`、`contact_info`、`model_plaza_enabled` 或 `model_plaza_require_auth`。注册和模型广场开关使用 JSON 布尔值，文本字段使用字符串。传入空字符串可清空相应文本；省略的字段保留数据库原值。原生管理表单继续使用整组保存接口，并在提交时省略比对后未编辑的站点字段。
 
 服务先校验全部字段，再用一条数据库语句写入提交的键。其他设置的值和更新时间都会保留。隔离 PostgreSQL 回归覆盖一位管理员正在保存会话绑定、另一位同时保存注册开关的情况。无需数据库迁移。[字段校验与写入](../backend/internal/service/setting_site.go) · [并发保存用例](../backend/internal/integration/site_settings_postgres_test.go)

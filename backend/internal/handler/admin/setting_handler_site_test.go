@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -50,6 +51,28 @@ func TestPatchSiteSettingsWritesOnlySubmittedKeys(t *testing.T) {
 	}
 	require.Equal(t, "false", repo.values[service.SettingKeyRegistrationEnabled])
 	require.Equal(t, 3, refreshed)
+}
+
+func TestPatchNavigationKeepsOtherSettings(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{service.SettingKeySiteName: "Original"})
+	patch := func(body string) int {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPatch, "/api/v1/admin/settings/site", strings.NewReader(body))
+		h.PatchSiteSettings(c)
+		return rec.Code
+	}
+	require.Equal(t, 200, patch(`{"custom_menu_items":[{"label":"Help","url":"md:help","visibility":"user"}]}`))
+	var items []service.CustomMenuItem
+	require.NoError(t, json.Unmarshal([]byte(repo.values[service.SettingKeyCustomMenuItems]), &items))
+	require.Len(t, items, 1)
+	require.Regexp(t, "^[a-f0-9]{16}$", items[0].ID)
+	for _, body := range []string{`{"custom_menu_items":1}`, `{"custom_menu_items":null}`, `{"site_name":"Changed","custom_menu_items":[{"label":"Help","id":"a","url":"md:help","visibility":"user"},{"label":"Other","id":"a","url":"md:other","visibility":"admin"}]}`} {
+		require.Equal(t, 400, patch(body))
+	}
+	require.Equal(t, "Original", repo.values[service.SettingKeySiteName])
+	require.Equal(t, 200, patch(`{"custom_menu_items":[]}`))
+	require.Equal(t, "[]", repo.values[service.SettingKeyCustomMenuItems])
 }
 
 func TestPatchSettingsKeepsUnsubmittedValues(t *testing.T) {
