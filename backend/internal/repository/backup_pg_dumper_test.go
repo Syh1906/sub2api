@@ -32,6 +32,16 @@ func newTestPgDumper(t *testing.T, commandContext func(context.Context, string, 
 	}, mock
 }
 
+func TestPgDumperRestoreStopsOnSQLError(t *testing.T) {
+	dumper, _ := newTestPgDumper(t, func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		require.Equal(t, "psql", name)
+		require.Contains(t, args, "--single-transaction")
+		require.Contains(t, args, "--set=ON_ERROR_STOP=on")
+		return exec.CommandContext(ctx, "go", "invalid-test-command")
+	})
+	require.Error(t, dumper.Restore(context.Background(), nil))
+}
+
 func expectBackupMigrationLock(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT pg_try_advisory_lock($1)")).
 		WithArgs(migrationsAdvisoryLockID).

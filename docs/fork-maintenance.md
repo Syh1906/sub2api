@@ -55,6 +55,12 @@
 
 同一接口也接受登录协议、客户默认值、注册与找回密码开关、备用模型、可见功能、表格分页和 SMTP 字段。布尔开关使用 JSON 布尔值，分页选项与邮箱后缀使用数组，协议文档使用含 `id`、`title`、`content_md` 的对象数组。只有部署已配置对应密钥或 WebAuthn 来源时才能打开 TOTP 或通行密钥。SMTP 密码省略或传空字符串均保留原值。原生设置页比较加载时和提交时的值，也会省略未编辑的这些字段。[字段类型与校验](../backend/internal/service/setting_sections.go)
 
+局部更新也支持邀请返利的启停、比例、冻结时长、有效期和单个受邀用户上限，以及风控入口、会话封禁时长和例外用户 ID。任一字段不合法时整次修改拒绝。管理端返利流水的 `currency` 随实付金额返回，币种与原订单一致，非订单记录省略该字段。[设置校验](../backend/internal/service/setting_sections.go) · [返利查询](../backend/internal/repository/affiliate_repo.go)
+
+### 数据库备份恢复
+
+恢复程序在同一事务内执行备份 SQL。任一 SQL 出错即停止并向任务回报失败。备份工具应匹配目标 PostgreSQL 大版本，例如 18 版工具生成的 `transaction_timeout` 设置无法在 16 版数据库执行。恢复时可从备份中的已知业务值与恢复后的回读核对结果。[恢复程序](../backend/internal/repository/backup_pg_dumper.go) · [失败回执测试](../backend/internal/repository/backup_pg_dumper_test.go)
+
 ### 会话撤销、兑换记录与用量清理
 
 用户撤销所有会话后，原访问凭据和刷新凭据均失效。迁移 259 为已有账户设置初始会话版本 0，正常升级保留这些账户的现有会话。撤销时数据库仅递增该账户的版本，新的登录凭据使用新版本。[会话撤销](../backend/internal/service/auth_service.go) · [数据库迁移](../backend/migrations/259_user_session_version.sql)

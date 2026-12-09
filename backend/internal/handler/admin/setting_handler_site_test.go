@@ -67,6 +67,14 @@ func TestPatchSettingsKeepsUnsubmittedValues(t *testing.T) {
 	require.Equal(t, "0.12500000", repo.lastUpdates[service.SettingKeyDefaultBalance])
 	require.Equal(t, http.StatusBadRequest, patch(`{"smtp_port":99999,"home_content":""}`))
 
+	require.Equal(t, http.StatusOK, patch(`{"affiliate_enabled":true,"affiliate_rebate_rate":12.5,"affiliate_rebate_freeze_hours":1,"affiliate_rebate_duration_days":30,"affiliate_rebate_per_invitee_cap":5.75,"risk_control_enabled":true,"cyber_session_block_enabled":true,"cyber_session_block_ttl_seconds":3600,"cyber_policy_user_allowlist":"12,34"}`))
+	require.Equal(t, "12.5", repo.lastUpdates[service.SettingKeyAffiliateRebateRate])
+	for _, invalid := range []string{`{"affiliate_enabled":false,"affiliate_rebate_rate":100.01}`, `{"affiliate_rebate_freeze_hours":1.5}`, `{"cyber_policy_user_allowlist":"12,invalid"}`, `{"cyber_session_block_ttl_seconds":0}`} {
+		repo.lastUpdates = nil
+		require.Equal(t, http.StatusBadRequest, patch(invalid))
+		require.Nil(t, repo.lastUpdates)
+	}
+	require.Equal(t, "true", repo.values[service.SettingKeyAffiliateEnabled])
 	require.Equal(t, "existing", repo.values[service.SettingKeySMTPPassword])
 	require.NotContains(t, repo.values, service.SettingKeyHomeContent)
 }

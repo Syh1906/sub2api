@@ -12,6 +12,7 @@ import (
 )
 
 var siteSettingFlags = map[string]bool{
+	SettingKeyCyberSessionBlockEnabled: true, SettingKeyRiskControlEnabled: true, SettingKeyAffiliateEnabled: true, SettingKeyAffiliateAdminRechargeEnabled: true,
 	SettingKeyRegistrationEnabled: true, SettingKeyModelPlazaEnabled: true, SettingKeyModelPlazaRequireAuth: true,
 	SettingKeyLoginAgreementEnabled: true, SettingKeyEmailVerifyEnabled: true, SettingKeyPasswordResetEnabled: true,
 	SettingKeyInvitationCodeEnabled: true, SettingKeyPromoCodeEnabled: true, SettingKeyTotpEnabled: true, SettingKeyPasskeyEnabled: true,
@@ -59,6 +60,37 @@ func encodeSectionSetting(updates map[string]string, key string, field any) (boo
 		return true, nil
 	}
 	switch key {
+	case SettingKeyCyberPolicyUserAllowlist:
+		raw, ok := field.(string)
+		if !ok {
+			return true, invalidSectionField(key)
+		}
+		if _, err := ParseCyberPolicyUserAllowlist(raw); err != nil {
+			return true, invalidSectionField(key)
+		}
+		updates[key] = strings.TrimSpace(raw)
+	case SettingKeyCyberSessionBlockTTLSeconds:
+		value, ok := field.(float64)
+		if !ok || value < 1 || value > math.MaxInt32 || value != math.Trunc(value) {
+			return true, invalidSectionField(key)
+		}
+		updates[key] = strconv.Itoa(int(value))
+	case SettingKeyAffiliateRebateRate, SettingKeyAffiliateRebatePerInviteeCap:
+		value, ok := field.(float64)
+		if !ok || value < 0 || math.IsNaN(value) || math.IsInf(value, 0) || key == SettingKeyAffiliateRebateRate && value > AffiliateRebateRateMax {
+			return true, invalidSectionField(key)
+		}
+		updates[key] = strconv.FormatFloat(value, 'f', -1, 64)
+	case SettingKeyAffiliateRebateFreezeHours, SettingKeyAffiliateRebateDurationDays:
+		value, ok := field.(float64)
+		maxValue := float64(AffiliateRebateDurationDaysMax)
+		if key == SettingKeyAffiliateRebateFreezeHours {
+			maxValue = AffiliateRebateFreezeHoursMax
+		}
+		if !ok || value < 0 || value > maxValue || math.Trunc(value) != value {
+			return true, invalidSectionField(key)
+		}
+		updates[key] = strconv.Itoa(int(value))
 	case SettingKeySMTPPort, SettingKeyTableDefaultPageSize, SettingKeyDefaultConcurrency, SettingKeyDefaultUserRPMLimit, SettingKeyDefaultBalance:
 		value, ok := field.(float64)
 		if !ok || value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {

@@ -671,6 +671,7 @@ SELECT po.id,
        COALESCE(invitee.username, ''),
        po.amount::double precision,
        po.pay_amount::double precision,
+       COALESCE(po.provider_snapshot->>'currency', ''),
        ual.amount::double precision,
        COALESCE(po.payment_type, ''),
        COALESCE(po.status, ''),
@@ -690,6 +691,7 @@ LIMIT $`+fmt.Sprint(len(args)-1)+` OFFSET $`+fmt.Sprint(len(args)), args...)
 		var inviteeID sql.NullInt64
 		var orderAmount sql.NullFloat64
 		var payAmount sql.NullFloat64
+		var currency string
 		if err := rows.Scan(
 			&orderID,
 			&item.OutTradeNo,
@@ -701,6 +703,7 @@ LIMIT $`+fmt.Sprint(len(args)-1)+` OFFSET $`+fmt.Sprint(len(args)), args...)
 			&item.InviteeUsername,
 			&orderAmount,
 			&payAmount,
+			&currency,
 			&item.RebateAmount,
 			&item.PaymentType,
 			&item.OrderStatus,
@@ -712,6 +715,9 @@ LIMIT $`+fmt.Sprint(len(args)-1)+` OFFSET $`+fmt.Sprint(len(args)), args...)
 		item.InviteeID = nullableInt64Ptr(inviteeID)
 		item.OrderAmount = nullableFloat64Ptr(orderAmount)
 		item.PayAmount = nullableFloat64Ptr(payAmount)
+		if item.PayAmount != nil {
+			item.Currency = service.PaymentOrderCurrency(&dbent.PaymentOrder{ProviderSnapshot: map[string]any{"currency": currency}})
+		}
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
