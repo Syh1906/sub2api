@@ -54,6 +54,11 @@ func (h *PluginHandler) Get(c *gin.Context) {
 	response.Success(c, plugin)
 }
 
+// UploadPolicy 在客户端传输插件包前校验会话并给出本次部署的大小限制。
+func (h *PluginHandler) UploadPolicy(c *gin.Context) {
+	response.Success(c, gin.H{"max_upload_bytes": h.manager.MaxUploadBytes()})
+}
+
 func (h *PluginHandler) Upload(c *gin.Context) {
 	maxBytes := h.manager.MaxUploadBytes()
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes+(1<<20))

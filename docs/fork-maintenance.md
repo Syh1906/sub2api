@@ -47,6 +47,10 @@
 
 管理员在请求明细中输入客户看到的请求编号或原计费编号，均可定位对应记录。返回值沿用运营编号，便于核对用量和扣费。客户列表仍按本人的可见编号查询。此变更无需数据库迁移。[运营查询](../backend/internal/repository/ops_repo_request_details.go)
 
+### 插件上传验证
+
+管理员可先通过 `GET /api/v1/admin/plugins/upload-policy` 获取本机允许的插件包字节数。此接口和上传入口使用同一会话及二次验证规则，使客户端能在发送大文件前完成验证。上传接口仍校验权限和实际大小。[插件管理接口](../backend/internal/handler/admin/plugin_handler.go)
+
 ### 站点设置的局部更新
 
 管理员可通过 `PATCH /api/v1/admin/settings/site` 单独保存 `custom_menu_items`。空数组清空导航。完整设置与局部更新共用菜单校验，保留已有菜单 ID，新增项未指定 ID 时由服务分配。校验失败时本次修改均不写入。[局部更新测试](../backend/internal/handler/admin/setting_handler_site_test.go)
