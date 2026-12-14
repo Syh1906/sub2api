@@ -31,6 +31,8 @@
 
 ## CI 运行平台
 
+`v0.2.22-fork.13` 的构建基线为 Go 1.27.5 和 `golang.org/x/net` v0.64.0，包含[后端安全扫描](https://github.com/Syh1906/sub2api/actions/runs/49249027346)报告的标准库和网络包修复。Go 模块、CI、发布工作流和三个 Docker 构建入口使用同一 Go 版本。
+
 推送、拉取请求和使用默认选项手动运行 [CI](../.github/workflows/backend-ci.yml) 时，作业使用 Linux 运行机。通用部署检查覆盖 Docker Compose 安全配置、网关环境变量、容器运行资源和 Caddy 缓存配置。
 
 出现明确的 macOS 部署需求时，再单独安排平台接入与验收。需要验证现有 Apple 容器部署脚本时，在 GitHub Actions 的 CI 页面选择 **Run workflow** 并勾选「运行 macOS 专属部署检查」。只有该次操作会为这项检查申请 macOS 运行机。
@@ -43,7 +45,7 @@
 
 `GET /v1/usage` 的模型统计和每日用量均使用 `timezone`。未指定时沿用服务端时区。累计指标中的今日用量、额度重置与支付结算规则不变。详见[管理员日期范围](../backend/internal/handler/admin/dashboard_handler.go)、[用户仪表盘](../backend/internal/handler/usage_handler.go)、[模型统计](../backend/internal/handler/gateway_handler.go)和[趋势查询](../backend/internal/repository/usage_log_repo_trend.go)。
 
-此修复基于 `v0.2.22-fork.12`，目标版本为 `v0.2.22-fork.13`，无需数据库迁移。处理器和仓储单元测试覆盖夏令时切换、日期回显、查询时区和预汇总参数。仓储使用模拟数据库验证 SQL，未在 PostgreSQL 上验证执行计划或查询耗时。
+[修复提交](https://github.com/Syh1906/sub2api/commit/71e1b8f96e5ad02efa59fcf2081ea5d3a04bfe55)基于 `v0.2.22-fork.12`，目标版本为 `v0.2.22-fork.13`，无需数据库迁移。处理器和仓储单元测试覆盖夏令时切换、日期回显、查询时区和预汇总参数。仓储使用模拟数据库验证 SQL，未在 PostgreSQL 上验证执行计划或查询耗时。
 
 ### 复合分组的账号统计定价
 
