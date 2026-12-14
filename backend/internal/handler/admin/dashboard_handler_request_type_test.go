@@ -15,6 +15,8 @@ import (
 
 type dashboardUsageRepoCapture struct {
 	service.UsageLogRepository
+	trendStart            time.Time
+	trendEnd              time.Time
 	trendRequestType      *int16
 	trendStream           *bool
 	trendNativeCompaction *bool
@@ -36,6 +38,7 @@ func (s *dashboardUsageRepoCapture) GetUsageTrendWithUsageFilters(
 	granularity string,
 	filters usagestats.UsageLogFilters,
 ) ([]usagestats.TrendDataPoint, error) {
+	s.trendStart, s.trendEnd = startTime, endTime
 	s.trendRequestType = filters.RequestType
 	s.trendStream = filters.Stream
 	s.trendNativeCompaction = filters.NativeCompactionV2
@@ -118,6 +121,31 @@ func newDashboardRequestTypeTestRouter(repo *dashboardUsageRepoCapture) *gin.Eng
 	router.GET("/admin/dashboard/groups", handler.GetGroupStats)
 	router.GET("/admin/dashboard/users-ranking", handler.GetUserSpendingRanking)
 	return router
+}
+
+func TestDashboardTrendCivilDay(t *testing.T) {
+	resetDashboardReadCachesForTest()
+	t.Cleanup(resetDashboardReadCachesForTest)
+	for _, tc := range []struct {
+		day, next string
+		hours     int
+	}{
+		{"2026-03-08", "2026-03-09", 23},
+		{"2026-11-01", "2026-11-02", 25},
+	} {
+		t.Run(tc.day, func(t *testing.T) {
+			repo := &dashboardUsageRepoCapture{}
+			router := newDashboardRequestTypeTestRouter(repo)
+			req := httptest.NewRequest(http.MethodGet, "/admin/dashboard/trend?timezone=America%2FNew_York&start_date="+tc.day+"&end_date="+tc.day, nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Equal(t, tc.day+" 00:00", repo.trendStart.Format("2006-01-02 15:04"))
+			require.Equal(t, tc.next+" 00:00", repo.trendEnd.Format("2006-01-02 15:04"))
+			require.Equal(t, time.Duration(tc.hours)*time.Hour, repo.trendEnd.Sub(repo.trendStart))
+			require.Contains(t, rec.Body.String(), `"end_date":"`+tc.day+`"`)
+		})
+	}
 }
 
 func TestDashboardTrendRequestTypePriority(t *testing.T) {

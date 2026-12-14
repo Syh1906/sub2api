@@ -94,6 +94,15 @@ func newUserUsageRequestTypeTestRouter(repo *userUsageRepoCapture) *gin.Engine {
 	return router
 }
 
+func TestUserDashboardIncludesSpringTransitionDate(t *testing.T) {
+	router := newUserUsageRequestTypeTestRouter(&userUsageRepoCapture{})
+	req := httptest.NewRequest(http.MethodGet, "/usage/dashboard/models?timezone=America%2FNew_York&start_date=2026-03-02&end_date=2026-03-08", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"end_date":"2026-03-08"`)
+}
+
 func TestUserUsageListRequestTypePriority(t *testing.T) {
 	repo := &userUsageRepoCapture{}
 	router := newUserUsageRequestTypeTestRouter(repo)

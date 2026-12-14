@@ -82,6 +82,14 @@ type dailyUsageHandlerResponse struct {
 	} `json:"data"`
 }
 
+func TestUsageModelRangeUsesDailyTimezone(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/usage?timezone=America%2FNew_York&start_date=2026-03-08&end_date=2026-03-08", nil)
+	start, end := new(GatewayHandler).parseUsageDateRange(c)
+	require.Equal(t, "2026-03-08T00:00:00-05:00", start.Format(time.RFC3339))
+	require.Equal(t, "2026-03-09T00:00:00-04:00", end.Format(time.RFC3339))
+}
+
 func TestGetMyAPIKeyDailyUsageRejectsCrossUserAccess(t *testing.T) {
 	usageRepo := &dailyUsageRepoStub{}
 	apiKeyRepo := &dailyUsageAPIKeyRepoStub{

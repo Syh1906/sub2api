@@ -471,6 +471,52 @@ func TestUsageLogRepositoryListWithFiltersRequestedModelSource(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestUsageTrendAggregateDatesUseServerZone(t *testing.T) {
+	db, mock := newSQLMock(t)
+	repo := &usageLogRepository{sql: db}
+	zone := resolveUsageStatsTimezone()
+	loc, err := time.LoadLocation(zone)
+	require.NoError(t, err)
+	start := time.Date(2026, 3, 8, 0, 0, 0, 0, loc)
+	end := start.AddDate(0, 0, 1)
+	mock.ExpectQuery(`TO_CHAR\(bucket_start AT TIME ZONE \$3, .*FROM usage_dashboard_hourly`).
+		WithArgs(start, end, zone).
+		WillReturnRows(sqlmock.NewRows([]string{"date"}))
+	mock.ExpectQuery(`FROM usage_dashboard_daily`).
+		WithArgs("2026-03-08", "2026-03-09").
+		WillReturnRows(sqlmock.NewRows([]string{"date"}))
+	for _, granularity := range []string{"hour", "day"} {
+		_, err := repo.getUsageTrendFromAggregates(context.Background(), start, end, granularity)
+		require.NoError(t, err)
+	}
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUsageTrendGroupsByQueryTimezone(t *testing.T) {
+	db, mock := newSQLMock(t)
+	repo := &usageLogRepository{sql: db}
+	zone := "America/New_York"
+	if resolveUsageStatsTimezone() == zone {
+		zone = "Europe/Paris"
+	}
+	loc, err := time.LoadLocation(zone)
+	require.NoError(t, err)
+	start := time.Date(2026, 3, 8, 0, 0, 0, 0, loc)
+	end := start.AddDate(0, 0, 1)
+	mock.ExpectQuery(`TO_CHAR\(created_at AT TIME ZONE \$3, 'YYYY-MM-DD'\).*FROM usage_logs`).
+		WithArgs(start, end, zone).
+		WillReturnRows(sqlmock.NewRows([]string{"date", "requests", "input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens", "total_tokens", "cost", "actual_cost"}).
+			AddRow("2026-03-08", 2, 10, 5, 2, 3, 20, 1.5, 1.2))
+	trend, err := repo.GetUsageTrendWithUsageFilters(context.Background(), start, end, "day", usagestats.UsageLogFilters{})
+	require.NoError(t, err)
+	require.Len(t, trend, 1)
+	require.Equal(t, "2026-03-08", trend[0].Date)
+	require.EqualValues(t, 2, trend[0].Requests)
+	require.EqualValues(t, 20, trend[0].TotalTokens)
+	require.Equal(t, 1.2, trend[0].ActualCost)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestUsageLogRepositoryGetUsageTrendWithFiltersRequestTypePriority(t *testing.T) {
 	db, mock := newSQLMock(t)
 	repo := &usageLogRepository{sql: db}
@@ -480,8 +526,8 @@ func TestUsageLogRepositoryGetUsageTrendWithFiltersRequestTypePriority(t *testin
 	requestType := int16(service.RequestTypeStream)
 	stream := true
 
-	mock.ExpectQuery("AND \\(request_type = \\$3 OR \\(request_type = 0 AND stream = TRUE AND openai_ws_mode = FALSE\\)\\)").
-		WithArgs(start, end, requestType).
+	mock.ExpectQuery("AND \\(request_type = \\$4 OR \\(request_type = 0 AND stream = TRUE AND openai_ws_mode = FALSE\\)\\)").
+		WithArgs(start, end, "UTC", requestType).
 		WillReturnRows(sqlmock.NewRows([]string{"date", "requests", "input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens", "total_tokens", "cost", "actual_cost"}))
 
 	trend, err := repo.GetUsageTrendWithFilters(context.Background(), start, end, "day", 0, 0, 0, 0, "", &requestType, &stream, nil)
@@ -501,8 +547,8 @@ func TestUsageLogRepositoryGetUsageTrendWithUsageFiltersRequestedModelSource(t *
 		ModelFilterSource: usagestats.ModelSourceRequested,
 	}
 
-	mock.ExpectQuery("AND COALESCE\\(NULLIF\\(TRIM\\(requested_model\\), ''\\), model\\) = \\$3").
-		WithArgs(start, end, "gpt-5").
+	mock.ExpectQuery("AND COALESCE\\(NULLIF\\(TRIM\\(requested_model\\), ''\\), model\\) = \\$4").
+		WithArgs(start, end, "UTC", "gpt-5").
 		WillReturnRows(sqlmock.NewRows([]string{"date", "requests", "input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens", "total_tokens", "cost", "actual_cost"}))
 
 	trend, err := repo.GetUsageTrendWithUsageFilters(context.Background(), start, end, "day", filters)
@@ -536,8 +582,8 @@ func TestUsageLogRepositoryUsageAggregatesFilterNativeCompactionV2(t *testing.T)
 	t.Run("trend bypasses preaggregate", func(t *testing.T) {
 		db, mock := newSQLMock(t)
 		repo := &usageLogRepository{sql: db}
-		mock.ExpectQuery("(?s)FROM usage_logs.*AND native_compaction_v2 = \\$3").
-			WithArgs(start, end, true).
+		mock.ExpectQuery("(?s)FROM usage_logs.*AND native_compaction_v2 = \\$4").
+			WithArgs(start, end, "UTC", true).
 			WillReturnRows(sqlmock.NewRows([]string{"date", "requests", "input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens", "total_tokens", "cost", "actual_cost"}))
 
 		_, err := repo.GetUsageTrendWithUsageFilters(context.Background(), start, end, "day", filters)
