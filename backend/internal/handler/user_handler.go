@@ -69,6 +69,32 @@ func (h *UserHandler) GetMyPlatformQuotas(c *gin.Context) {
 	response.Success(c, map[string]any{"platform_quotas": out})
 }
 
+func (h *UserHandler) UpdateNotificationLocale(c *gin.Context) {
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	var request struct {
+		Locale string `json:"locale" binding:"required,oneof=en ja zh zh-CN zh-TW"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, "Invalid notification locale")
+		return
+	}
+	ctx := c.Request.Context()
+	user, err := h.userService.GetByID(ctx, subject.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if err := h.emailService.UpdateNotificationLocale(ctx, user, request.Locale); err != nil {
+		response.InternalError(c, "Failed to update notification locale")
+		return
+	}
+	response.Success(c, gin.H{"locale": request.Locale})
+}
+
 // ChangePasswordRequest represents the change password request payload
 type ChangePasswordRequest struct {
 	OldPassword string `json:"old_password" binding:"required"`

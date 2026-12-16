@@ -220,7 +220,7 @@ type opsScheduledReport struct {
 }
 
 type opsScheduledReportContent struct {
-	html     string
+	html     func(locale string) string
 	overview *OpsDashboardOverview
 }
 
@@ -325,7 +325,7 @@ func (s *OpsScheduledReportService) runReport(ctx context.Context, report *opsSc
 	if err != nil {
 		return 0, err
 	}
-	if strings.TrimSpace(content.html) == "" {
+	if content.html == nil {
 		// Skip sending when the report decides not to emit content (e.g., digest below min count).
 		return 0, nil
 	}
@@ -351,8 +351,11 @@ func (s *OpsScheduledReportService) runReport(ctx context.Context, report *opsSc
 		locale := ""
 		if s.emailService.notificationEmailService != nil {
 			locale = s.emailService.notificationEmailService.ResolveRecipientLocale(ctx, 0, addr)
+		}
+		body := content.html(locale)
+		if s.emailService.notificationEmailService != nil {
 			templateVariables := opsScheduledReportLocalizedEmailVariables(report, now, locale)
-			rawHTMLVariables := map[string]string{"report_html": content.html}
+			rawHTMLVariables := map[string]string{"report_html": body}
 			if isOpsSummaryReport(report) {
 				templateVariables = opsSummaryReportEmailVariables(report, now, content.overview, locale)
 			}
@@ -376,12 +379,9 @@ func (s *OpsScheduledReportService) runReport(ctx context.Context, report *opsSc
 		if locale != "" {
 			subjectName = opsScheduledReportLocalizedName(report, locale)
 		}
-		subjectPrefix := "[Ops Report]"
-		if strings.HasPrefix(strings.ToLower(locale), "zh") {
-			subjectPrefix = "[运维报表]"
-		}
+		subjectPrefix := notificationEmailLabel(locale, "[Ops Report]", "[运维报表]", "[運用レポート]", "[維運報表]")
 		subject := fmt.Sprintf("%s %s", subjectPrefix, subjectName)
-		if err := s.emailService.SendEmail(ctx, addr, subject, content.html); err != nil {
+		if err := s.emailService.SendEmail(ctx, addr, subject, body); err != nil {
 			// Ignore per-recipient failures; continue best-effort.
 			continue
 		}
@@ -447,28 +447,15 @@ func opsScheduledReportLocalizedName(report *opsScheduledReport, locale string) 
 	if report == nil {
 		return "Ops report"
 	}
-	chinese := strings.HasPrefix(strings.ToLower(strings.TrimSpace(locale)), "zh")
 	switch strings.TrimSpace(report.ReportType) {
 	case "daily_summary":
-		if chinese {
-			return "日报"
-		}
-		return "Daily summary"
+		return notificationEmailLabel(locale, "Daily summary", "日报", "日次レポート", "日報")
 	case "weekly_summary":
-		if chinese {
-			return "周报"
-		}
-		return "Weekly summary"
+		return notificationEmailLabel(locale, "Weekly summary", "周报", "週次レポート", "週報")
 	case "error_digest":
-		if chinese {
-			return "错误摘要"
-		}
-		return "Error digest"
+		return notificationEmailLabel(locale, "Error digest", "错误摘要", "エラー概要", "錯誤摘要")
 	case "account_health":
-		if chinese {
-			return "账号健康"
-		}
-		return "Account health"
+		return notificationEmailLabel(locale, "Account health", "账号健康", "アカウントの状態", "帳號健康狀態")
 	default:
 		return strings.TrimSpace(report.Name)
 	}
@@ -591,7 +578,14 @@ func (s *OpsScheduledReportService) generateReportContent(ctx context.Context, r
 			}
 		}
 		return opsScheduledReportContent{
-			html:     buildOpsSummaryEmailHTML(report.Name, start, end, overview),
+			html: func(locale string) string {
+				// 保留已有英文和简体中文自定义模板中的报表标题。
+				title := report.Name
+				if locale == notificationEmailLocaleJapanese || locale == notificationEmailLocaleTraditional {
+					title = opsScheduledReportLocalizedName(report, locale)
+				}
+				return buildOpsSummaryEmailHTML(locale, title, start, end, overview)
+			},
 			overview: overview,
 		}, nil
 	case "error_digest":
@@ -611,7 +605,9 @@ func (s *OpsScheduledReportService) generateReportContent(ctx context.Context, r
 		if report.ErrorDigestMinCount > 0 && out != nil && out.Total < report.ErrorDigestMinCount {
 			return opsScheduledReportContent{}, nil
 		}
-		return opsScheduledReportContent{html: buildOpsErrorDigestEmailHTML(report.Name, start, end, out)}, nil
+		return opsScheduledReportContent{html: func(locale string) string {
+			return buildOpsErrorDigestEmailHTML(locale, opsScheduledReportLocalizedName(report, locale), start, end, out)
+		}}, nil
 	case "account_health":
 		// Best-effort: use account availability (not error rate yet).
 		avail, err := s.opsService.GetAccountAvailability(ctx, "", nil)
@@ -619,15 +615,63 @@ func (s *OpsScheduledReportService) generateReportContent(ctx context.Context, r
 			return opsScheduledReportContent{}, err
 		}
 		_ = report.AccountHealthErrorRateThreshold // reserved for future per-account error rate report
-		return opsScheduledReportContent{html: buildOpsAccountHealthEmailHTML(report.Name, start, end, avail)}, nil
+		return opsScheduledReportContent{html: func(locale string) string {
+			return buildOpsAccountHealthEmailHTML(locale, opsScheduledReportLocalizedName(report, locale), start, end, avail)
+		}}, nil
 	default:
 		return opsScheduledReportContent{}, fmt.Errorf("unknown report type: %s", report.ReportType)
 	}
 }
 
-func buildOpsSummaryEmailHTML(title string, start, end time.Time, overview *OpsDashboardOverview) string {
+// 先翻译固定表头，再填入账号、时间和错误原文。
+func localizeOpsReportFormat(locale, format string) string {
+	column := 0
+	switch locale {
+	case notificationEmailLocaleChinese:
+		column = 1
+	case notificationEmailLocaleJapanese:
+		column = 2
+	case notificationEmailLocaleTraditional:
+		column = 3
+	default:
+		return format
+	}
+	var labels []string
+	for _, row := range [][4]string{
+		{"Period", "统计期间", "集計期間", "統計期間"},
+		{"Total Requests", "请求总数", "総リクエスト数", "請求總數"},
+		{"Success", "成功", "成功数", "成功請求"},
+		{"Errors (SLA)", "SLA 错误", "SLA エラー", "SLA 錯誤"},
+		{"Business Limited", "业务限制", "業務上の制限", "業務限制"},
+		{"Upstream Error Rate (excl 429/529)", "上游错误率（不含 429/529）", "上流エラー率（429/529 を除く）", "上游錯誤率（不含 429/529）"},
+		{"Error Rate", "错误率", "エラー率", "錯誤率"},
+		{"Upstream Errors", "上游错误数", "上流エラー数", "上游錯誤數"},
+		{"excl429/529", "不含 429/529", "429/529 を除く", "不含 429/529"},
+		{"Latency", "延迟", "遅延", "延遲"},
+		{"Tokens", "Token 消耗量", "トークン数", "Token 消耗量"},
+		{"current=", "当前=", "現在=", "目前="},
+		{"peak=", "峰值=", "最大=", "峰值="},
+		{"avg=", "平均=", "平均=", "平均="},
+		{"Total Errors", "错误总数", "エラー総数", "錯誤總數"},
+		{"Recent", "近期错误", "最近のエラー", "近期錯誤"},
+		{"Time", "时间", "時刻", "時間"},
+		{"Platform", "平台", "プラットフォーム", "平台"},
+		{"Status", "状态", "ステータス", "狀態"},
+		{"Message", "消息", "メッセージ", "訊息"},
+		{"Total Accounts", "账号总数", "アカウント総数", "帳號總數"},
+		{"Available", "可用", "利用可能", "可用"},
+		{"Rate Limited", "限流", "レート制限中", "受限流影響"},
+		{"Error", "异常", "エラー", "異常"},
+		{"Note: This report currently reflects account availability status only.", "此报表仅反映账号可用状态。", "このレポートはアカウントの利用可否のみを示します。", "此報表僅反映帳號可用狀態。"},
+	} {
+		labels = append(labels, row[0], row[column])
+	}
+	return strings.NewReplacer(labels...).Replace(format)
+}
+
+func buildOpsSummaryEmailHTML(locale, title string, start, end time.Time, overview *OpsDashboardOverview) string {
 	if overview == nil {
-		return fmt.Sprintf("<h2>%s</h2><p>No data.</p>", htmlEscape(title))
+		return fmt.Sprintf("<h2>%s</h2><p>%s</p>", htmlEscape(title), notificationEmailLabel(locale, "No data.", "暂无数据。", "データがありません。", "暫無資料。"))
 	}
 
 	latP50 := "-"
@@ -648,7 +692,7 @@ func buildOpsSummaryEmailHTML(title string, start, end time.Time, overview *OpsD
 		ttftP99 = fmt.Sprintf("%dms", *overview.TTFT.P99)
 	}
 
-	return fmt.Sprintf(`
+	return fmt.Sprintf(localizeOpsReportFormat(locale, `
 <h2>%s</h2>
 <p><b>Period</b>: %s ~ %s (UTC)</p>
 <ul>
@@ -666,7 +710,7 @@ func buildOpsSummaryEmailHTML(title string, start, end time.Time, overview *OpsD
   <li><b>QPS</b>: current=%.1f, peak=%.1f, avg=%.1f</li>
   <li><b>TPS</b>: current=%.1f, peak=%.1f, avg=%.1f</li>
 </ul>
-`,
+`),
 		htmlEscape(strings.TrimSpace(title)),
 		htmlEscape(start.UTC().Format(time.RFC3339)),
 		htmlEscape(end.UTC().Format(time.RFC3339)),
@@ -694,7 +738,7 @@ func buildOpsSummaryEmailHTML(title string, start, end time.Time, overview *OpsD
 	)
 }
 
-func buildOpsErrorDigestEmailHTML(title string, start, end time.Time, list *OpsErrorLogList) string {
+func buildOpsErrorDigestEmailHTML(locale, title string, start, end time.Time, list *OpsErrorLogList) string {
 	total := 0
 	recent := []*OpsErrorLog{}
 	if list != nil {
@@ -719,10 +763,10 @@ func buildOpsErrorDigestEmailHTML(title string, start, end time.Time, list *OpsE
 		)
 	}
 	if rows == "" {
-		rows = "<tr><td colspan=\"4\">No recent errors.</td></tr>"
+		rows = "<tr><td colspan=\"4\">" + notificationEmailLabel(locale, "No recent errors.", "近期没有错误。", "最近のエラーはありません。", "近期沒有錯誤。") + "</td></tr>"
 	}
 
-	return fmt.Sprintf(`
+	return fmt.Sprintf(localizeOpsReportFormat(locale, `
 <h2>%s</h2>
 <p><b>Period</b>: %s ~ %s (UTC)</p>
 <p><b>Total Errors</b>: %d</p>
@@ -731,7 +775,7 @@ func buildOpsErrorDigestEmailHTML(title string, start, end time.Time, list *OpsE
   <thead><tr><th>Time</th><th>Platform</th><th>Status</th><th>Message</th></tr></thead>
   <tbody>%s</tbody>
 </table>
-`,
+`),
 		htmlEscape(strings.TrimSpace(title)),
 		htmlEscape(start.UTC().Format(time.RFC3339)),
 		htmlEscape(end.UTC().Format(time.RFC3339)),
@@ -740,7 +784,7 @@ func buildOpsErrorDigestEmailHTML(title string, start, end time.Time, list *OpsE
 	)
 }
 
-func buildOpsAccountHealthEmailHTML(title string, start, end time.Time, avail *OpsAccountAvailability) string {
+func buildOpsAccountHealthEmailHTML(locale, title string, start, end time.Time, avail *OpsAccountAvailability) string {
 	total := 0
 	available := 0
 	rateLimited := 0
@@ -764,7 +808,7 @@ func buildOpsAccountHealthEmailHTML(title string, start, end time.Time, avail *O
 		}
 	}
 
-	return fmt.Sprintf(`
+	return fmt.Sprintf(localizeOpsReportFormat(locale, `
 <h2>%s</h2>
 <p><b>Period</b>: %s ~ %s (UTC)</p>
 <ul>
@@ -774,7 +818,7 @@ func buildOpsAccountHealthEmailHTML(title string, start, end time.Time, avail *O
   <li><b>Error</b>: %d</li>
 </ul>
 <p>Note: This report currently reflects account availability status only.</p>
-`,
+`),
 		htmlEscape(strings.TrimSpace(title)),
 		htmlEscape(start.UTC().Format(time.RFC3339)),
 		htmlEscape(end.UTC().Format(time.RFC3339)),

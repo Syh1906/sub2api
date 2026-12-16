@@ -351,6 +351,12 @@ func (s *AuthService) SendVerifyCode(ctx context.Context, email string, locale .
 	return s.emailService.SendVerifyCode(ctx, email, siteName, firstEmailLocale(locale))
 }
 
+func (s *AuthService) RememberLoginLocale(ctx context.Context, user *User, language string) {
+	if s.emailService != nil && s.emailService.notificationEmailService != nil {
+		s.emailService.notificationEmailService.RememberRecipientLocale(ctx, user.ID, user.Email, language)
+	}
+}
+
 // SendVerifyCodeAsync 异步发送邮箱验证码并返回倒计时
 func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, locale ...string) (*SendVerifyCodeResult, error) {
 	logger.LegacyPrintf("service.auth", "[Auth] SendVerifyCodeAsync called for email: %s", email)

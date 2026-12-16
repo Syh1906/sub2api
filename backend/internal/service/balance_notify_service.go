@@ -32,6 +32,19 @@ var quotaDimLabels = map[string]string{
 	quotaDimTotal:  "总限额 / Total",
 }
 
+func quotaDimensionLabel(name, locale string) string {
+	switch name {
+	case quotaDimDaily:
+		return notificationEmailLabel(locale, "Daily", "日限额", "1 日の上限", "每日限額")
+	case quotaDimWeekly:
+		return notificationEmailLabel(locale, "Weekly", "周限额", "1 週間の上限", "每週限額")
+	case quotaDimTotal:
+		return notificationEmailLabel(locale, "Total", "总限额", "合計上限", "總限額")
+	default:
+		return name
+	}
+}
+
 // AccountQuotaReader provides read access to account quota data.
 type AccountQuotaReader interface {
 	GetByID(ctx context.Context, id int64) (*Account, error)
@@ -403,7 +416,9 @@ func (s *BalanceNotifyService) sendQuotaAlertEmails(parent context.Context, admi
 				return
 			}
 			ctx, cancel := context.WithTimeout(parent, emailSendTimeout)
+			locale := s.notificationEmailService.ResolveRecipientLocale(ctx, 0, to)
 			err := s.notificationEmailService.Send(ctx, NotificationEmailSendInput{
+				Locale:         locale,
 				Event:          NotificationEmailEventAccountQuotaAlert,
 				RecipientEmail: to,
 				RecipientName:  emailRecipientName(to),
@@ -414,7 +429,7 @@ func (s *BalanceNotifyService) sendQuotaAlertEmails(parent context.Context, admi
 					"account_id":      strconv.FormatInt(accountID, 10),
 					"account_name":    accountName,
 					"platform":        platform,
-					"quota_dimension": dimLabel,
+					"quota_dimension": quotaDimensionLabel(dim.name, locale),
 					"quota_used":      fmt.Sprintf("%.2f", used),
 					"quota_limit":     fmt.Sprintf("%.2f", dim.limit),
 					"quota_remaining": fmt.Sprintf("%.2f", remaining),

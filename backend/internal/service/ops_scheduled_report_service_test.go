@@ -78,6 +78,34 @@ func TestOpsSummaryReportEmailVariables(t *testing.T) {
 	require.Contains(t, legacyTemplate.HTML, `<h2>generated summary</h2>`)
 }
 
+func TestOpsScheduledReportRecipientLanguage(t *testing.T) {
+	now := time.Date(2026, time.July, 19, 1, 0, 26, 0, time.UTC)
+	for _, tc := range []struct{ kind, ja, tw string }{
+		{"daily_summary", "日次レポート", "日報"},
+		{"weekly_summary", "週次レポート", "週報"},
+		{"error_digest", "エラー概要", "錯誤摘要"},
+		{"account_health", "アカウントの状態", "帳號健康狀態"},
+	} {
+		report := &opsScheduledReport{ReportType: tc.kind, Name: "原名称", TimeRange: 24 * time.Hour}
+		for locale, want := range map[string]string{"ja": tc.ja, "zh-TW": tc.tw} {
+			vars := opsScheduledReportLocalizedEmailVariables(report, now, locale)
+			require.Equal(t, want, vars["report_name"])
+		}
+	}
+}
+
+func TestLocalizedReportDetailsPreserveData(t *testing.T) {
+	now := time.Now()
+	logs := &OpsErrorLogList{Total: 1, Errors: []*OpsErrorLog{{Message: "Error <Message>", Platform: "Platform"}}}
+	digest := buildOpsErrorDigestEmailHTML("ja", "エラー概要", now, now, logs)
+	require.Contains(t, digest, "<th>メッセージ</th>")
+	require.Contains(t, digest, "<td>Error &lt;Message&gt;</td>")
+	require.Contains(t, digest, "<td>Platform</td>")
+	require.NotContains(t, digest, "<h3>Recent</h3>")
+	require.Contains(t, buildOpsAccountHealthEmailHTML("zh-TW", "帳號健康狀態", now, now, nil), "帳號總數")
+	require.Contains(t, buildOpsSummaryEmailHTML("ja", "日次レポート", now, now, &OpsDashboardOverview{}), "総リクエスト数")
+}
+
 func TestOpsScheduledReportVariablesDoNotUsePreviewMetrics(t *testing.T) {
 	now := time.Date(2026, time.July, 19, 1, 0, 26, 0, time.UTC)
 	report := &opsScheduledReport{

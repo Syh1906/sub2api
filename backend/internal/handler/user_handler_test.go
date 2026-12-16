@@ -20,6 +20,55 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type localeSettings struct {
+	service.SettingRepository
+	values  map[string]string
+	failure error
+}
+
+func (s *localeSettings) SetMultiple(_ context.Context, values map[string]string) error {
+	if s.failure != nil {
+		return s.failure
+	}
+	s.values = values
+	return nil
+}
+func (s *localeSettings) GetValue(_ context.Context, key string) (string, error) {
+	if v, ok := s.values[key]; ok {
+		return v, nil
+	}
+	return "", service.ErrSettingNotFound
+}
+func TestUpdateNotificationLocale(t *testing.T) {
+	settings := &localeSettings{}
+	mailer := service.NewEmailService(settings, nil)
+	notifications := service.NewNotificationEmailService(settings, mailer)
+	repo := &userHandlerRepoStub{user: &service.User{ID: 11, Email: "owner@example.org"}}
+	h := NewUserHandler(service.NewUserService(repo, nil, nil, nil), nil, mailer, nil, nil, nil)
+	send := func(body string, signed bool) int {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPut, "/user/notification-locale", bytes.NewBufferString(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		if signed {
+			c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 11})
+		}
+		h.UpdateNotificationLocale(c)
+		return rec.Code
+	}
+	require.Equal(t, 401, send(`{"locale":"ja"}`, false))
+	require.Equal(t, 400, send(`{"locale":"unknown"}`, true))
+	require.Empty(t, settings.values)
+	require.Equal(t, 200, send(`{"locale":"zh-TW","user_id":42,"email":"other@example.org"}`, true))
+	ctx := context.Background()
+	require.Equal(t, "zh-TW", notifications.ResolveRecipientLocale(ctx, 11, ""))
+	require.Equal(t, "zh-TW", notifications.ResolveRecipientLocale(ctx, 0, "owner@example.org"))
+	require.Equal(t, "en", notifications.ResolveRecipientLocale(ctx, 42, "other@example.org"))
+	settings.failure = errors.New("store unavailable")
+	require.Equal(t, 500, send(`{"locale":"ja"}`, true))
+	require.Equal(t, "zh-TW", notifications.ResolveRecipientLocale(ctx, 11, ""))
+}
+
 type userHandlerRepoStub struct {
 	user       *service.User
 	identities []service.UserAuthIdentityRecord

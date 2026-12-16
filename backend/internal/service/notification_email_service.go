@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/text/language"
 )
 
 const (
@@ -42,6 +44,8 @@ const (
 	notificationEmailUnsubscribeSecretKey = "notification_email_unsubscribe_secret"
 	notificationEmailDefaultLocale        = "en"
 	notificationEmailLocaleChinese        = "zh"
+	notificationEmailLocaleJapanese       = "ja"
+	notificationEmailLocaleTraditional    = "zh-TW"
 	notificationEmailMaxSubjectLength     = 200
 	notificationEmailMaxHTMLLength        = 30000
 	notificationEmailUnsubscribeTTL       = 365 * 24 * time.Hour
@@ -49,7 +53,7 @@ const (
 
 var (
 	notificationEmailPlaceholderPattern = regexp.MustCompile(`{{\s*([a-zA-Z][a-zA-Z0-9_]*)\s*}}`)
-	notificationEmailLocales            = []string{notificationEmailDefaultLocale, notificationEmailLocaleChinese}
+	notificationEmailLocales            = []string{notificationEmailDefaultLocale, notificationEmailLocaleChinese, notificationEmailLocaleJapanese, notificationEmailLocaleTraditional}
 	notificationEmailCommonPlaceholders = []string{"site_name", "recipient_name", "recipient_email"}
 	// Keep summary values separate so admins can rearrange or omit individual metrics in the template.
 	notificationEmailOpsSummaryPlaceholders = []string{
@@ -432,16 +436,29 @@ func (s *NotificationEmailService) Send(ctx context.Context, input NotificationE
 }
 
 func (s *NotificationEmailService) RememberRecipientLocale(ctx context.Context, userID int64, email, acceptLanguage string) {
-	locale := normalizeNotificationLocale(acceptLanguage)
 	if strings.TrimSpace(acceptLanguage) == "" || s == nil || s.settingRepo == nil {
 		return
 	}
+	// 登录和下单不因偏好写入失败而中断。
+	_ = saveRecipientLocale(ctx, s.settingRepo, userID, email, normalizeNotificationLocale(acceptLanguage))
+}
+
+func (s *EmailService) UpdateNotificationLocale(ctx context.Context, user *User, locale string) error {
+	return saveRecipientLocale(ctx, s.settingRepo, user.ID, user.Email, normalizeNotificationLocale(locale))
+}
+
+func saveRecipientLocale(ctx context.Context, repo SettingRepository, userID int64, email, locale string) error {
+	values := make(map[string]string, 2)
 	if userID > 0 {
-		_ = s.settingRepo.Set(ctx, notificationEmailLocaleUserKeyPrefix+strconv.FormatInt(userID, 10), locale)
+		values[notificationEmailLocaleUserKeyPrefix+strconv.FormatInt(userID, 10)] = locale
 	}
-	if emailHash := notificationEmailHash(email); emailHash != "" {
-		_ = s.settingRepo.Set(ctx, notificationEmailLocaleEmailKeyPrefix+emailHash, locale)
+	if hash := notificationEmailHash(email); hash != "" {
+		values[notificationEmailLocaleEmailKeyPrefix+hash] = locale
 	}
+	if len(values) == 0 {
+		return nil
+	}
+	return repo.SetMultiple(ctx, values)
 }
 
 func (s *NotificationEmailService) ResolveRecipientLocale(ctx context.Context, userID int64, email string) string {
@@ -793,17 +810,36 @@ func notificationEmailPlaceholdersIn(raw string) []string {
 	return out
 }
 
-func normalizeNotificationLocale(raw string) string {
-	trimmed := strings.ToLower(strings.TrimSpace(raw))
-	if trimmed == "" {
-		return notificationEmailDefaultLocale
+func notificationEmailLabel(locale, en, zh, ja, traditional string) string {
+	switch normalizeNotificationLocale(locale) {
+	case notificationEmailLocaleChinese:
+		return zh
+	case notificationEmailLocaleJapanese:
+		return ja
+	case notificationEmailLocaleTraditional:
+		return traditional
+	default:
+		return en
 	}
-	for _, part := range strings.Split(trimmed, ",") {
-		tag := strings.TrimSpace(strings.Split(part, ";")[0])
-		if strings.HasPrefix(tag, "zh") || tag == "cn" {
+}
+
+func normalizeNotificationLocale(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), "cn") {
+		return notificationEmailLocaleChinese
+	}
+	tags, _, _ := language.ParseAcceptLanguage(raw)
+	for _, tag := range tags {
+		base, _, _ := tag.Raw()
+		switch base.String() {
+		case "ja":
+			return notificationEmailLocaleJapanese
+		case "zh":
+			script, _ := tag.Script()
+			if script.String() == "Hant" {
+				return notificationEmailLocaleTraditional
+			}
 			return notificationEmailLocaleChinese
-		}
-		if strings.HasPrefix(tag, "en") {
+		case "en":
 			return notificationEmailDefaultLocale
 		}
 	}
@@ -896,7 +932,8 @@ func isSafeNotificationEmailURL(raw string) bool {
 }
 
 func notificationEmailSampleVariables(locale string) map[string]string {
-	if normalizeNotificationLocale(locale) == notificationEmailLocaleChinese {
+	locale = normalizeNotificationLocale(locale)
+	if locale == notificationEmailLocaleChinese {
 		variables := map[string]string{
 			"site_name":           defaultSiteName,
 			"recipient_name":      "张三",
@@ -989,6 +1026,22 @@ func notificationEmailSampleVariables(locale string) map[string]string {
 		"report_start_time":   "2026-07-18T01:00:26Z",
 		"report_end_time":     "2026-07-19T01:00:26Z",
 		"report_html":         "<h2>Daily summary</h2><p>Requests: 2,374</p>",
+	}
+	switch locale {
+	case notificationEmailLocaleJapanese:
+		variables["group_name"] = "デフォルトグループ"
+		variables["rule_name"] = "エラー率の上昇"
+		variables["alert_description"] = "直近 10 分間のエラー率がしきい値を超えました。"
+		variables["report_html"] = "<h2>日次レポート</h2><p>総リクエスト数：2,374</p>"
+	case notificationEmailLocaleTraditional:
+		variables["group_name"] = "預設分組"
+		variables["rule_name"] = "錯誤率過高"
+		variables["alert_description"] = "最近 10 分鐘的錯誤率超過門檻。"
+		variables["report_html"] = "<h2>日報</h2><p>請求總數：2,374</p>"
+	}
+	if locale == notificationEmailLocaleJapanese || locale == notificationEmailLocaleTraditional {
+		variables["quota_dimension"] = quotaDimensionLabel(quotaDimDaily, locale)
+		variables["report_name"] = opsScheduledReportLocalizedName(&opsScheduledReport{ReportType: "daily_summary"}, locale)
 	}
 	addNotificationEmailOpsSummarySampleVariables(variables)
 	return variables
@@ -1165,9 +1218,27 @@ var notificationEmailOfficialTemplates = map[string]map[string]notificationEmail
 <p>This code expires in <strong>{{expires_in_minutes}}</strong> minutes.</p>
 <p>If you did not request this code, please ignore this email.</p>`),
 		},
+		notificationEmailLocaleJapanese: {
+			Subject: "[{{site_name}}] メール認証コード",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleJapanese, "#4f46e5", "メール認証コード", `
+<p>{{recipient_name}} 様</p>
+<p>以下の認証コードを入力してください。</p>
+<p style="font-size: 32px; font-weight: 700; letter-spacing: 8px; text-align: center;">{{verification_code}}</p>
+<p>有効期限は <strong>{{expires_in_minutes}}</strong> 分です。</p>
+<p>お心当たりがない場合は、このメールを破棄してください。</p>`),
+		},
+		notificationEmailLocaleTraditional: {
+			Subject: "[{{site_name}}] 電子郵件驗證碼",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleTraditional, "#4f46e5", "電子郵件驗證碼", `
+<p>{{recipient_name}} 您好，</p>
+<p>請輸入以下驗證碼。</p>
+<p style="font-size: 32px; font-weight: 700; letter-spacing: 8px; text-align: center;">{{verification_code}}</p>
+<p>驗證碼將於 <strong>{{expires_in_minutes}}</strong> 分鐘後失效。</p>
+<p>若您未要求驗證碼，請忽略此信。</p>`),
+		},
 		notificationEmailLocaleChinese: {
 			Subject: "[{{site_name}}] 邮箱验证码",
-			HTML: notificationEmailCard("#4f46e5", "邮箱验证码", `
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleChinese, "#4f46e5", "邮箱验证码", `
 <p>{{recipient_name}}，您好：</p>
 <p>您的验证码是：</p>
 <p style="font-size: 32px; font-weight: 700; letter-spacing: 8px; text-align: center;">{{verification_code}}</p>
@@ -1186,9 +1257,29 @@ var notificationEmailOfficialTemplates = map[string]map[string]notificationEmail
 <p class="muted">If the button does not work, copy this link into your browser:<br>{{reset_url}}</p>
 <p>If you did not request this, you can safely ignore this email.</p>`),
 		},
+		notificationEmailLocaleJapanese: {
+			Subject: "[{{site_name}}] パスワード再設定のご案内",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleJapanese, "#7c3aed", "パスワードの再設定", `
+<p>{{recipient_name}} 様</p>
+<p>パスワードの再設定を受け付けました。次のボタンから新しいパスワードを設定してください。</p>
+<p><a class="button" href="{{reset_url}}">パスワードを再設定する</a></p>
+<p>リンクの有効期限は <strong>{{expires_in_minutes}}</strong> 分です。</p>
+<p class="muted">ボタンが使えない場合は、次のリンクをブラウザーに貼り付けてください。<br>{{reset_url}}</p>
+<p>お心当たりがない場合は、このメールを破棄してください。</p>`),
+		},
+		notificationEmailLocaleTraditional: {
+			Subject: "[{{site_name}}] 重設密碼",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleTraditional, "#7c3aed", "重設密碼", `
+<p>{{recipient_name}} 您好，</p>
+<p>我們收到了重設密碼的要求。請按下方按鈕設定新密碼。</p>
+<p><a class="button" href="{{reset_url}}">重設密碼</a></p>
+<p>連結將於 <strong>{{expires_in_minutes}}</strong> 分鐘後失效。</p>
+<p class="muted">若按鈕無法使用，請將以下連結貼到瀏覽器中。<br>{{reset_url}}</p>
+<p>若您未要求重設密碼，請忽略此信。</p>`),
+		},
 		notificationEmailLocaleChinese: {
 			Subject: "[{{site_name}}] 密码重置请求",
-			HTML: notificationEmailCard("#7c3aed", "密码重置", `
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleChinese, "#7c3aed", "密码重置", `
 <p>{{recipient_name}}，您好：</p>
 <p>我们收到了您的密码重置请求，请点击下方按钮设置新密码。</p>
 <p><a class="button" href="{{reset_url}}">重置密码</a></p>
@@ -1208,9 +1299,29 @@ var notificationEmailOfficialTemplates = map[string]map[string]notificationEmail
 <p>This code expires in <strong>{{expires_in_minutes}}</strong> minutes.</p>
 <p>If you did not request this code, please ignore this email.</p>`),
 		},
+		notificationEmailLocaleJapanese: {
+			Subject: "[{{site_name}}] 通知先メールアドレスの認証コード",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleJapanese, "#0ea5e9", "通知先メールアドレスの確認", `
+<p>{{recipient_name}} 様</p>
+<p>このアドレスを追加の通知先として登録します。</p>
+<p>以下の認証コードを入力してください。</p>
+<p style="font-size: 32px; font-weight: 700; letter-spacing: 8px; text-align: center;">{{verification_code}}</p>
+<p>有効期限は <strong>{{expires_in_minutes}}</strong> 分です。</p>
+<p>お心当たりがない場合は、このメールを破棄してください。</p>`),
+		},
+		notificationEmailLocaleTraditional: {
+			Subject: "[{{site_name}}] 通知信箱驗證碼",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleTraditional, "#0ea5e9", "驗證通知信箱", `
+<p>{{recipient_name}} 您好，</p>
+<p>您正將此信箱新增為通知信箱。</p>
+<p>請輸入以下驗證碼。</p>
+<p style="font-size: 32px; font-weight: 700; letter-spacing: 8px; text-align: center;">{{verification_code}}</p>
+<p>驗證碼將於 <strong>{{expires_in_minutes}}</strong> 分鐘後失效。</p>
+<p>若您未要求驗證碼，請忽略此信。</p>`),
+		},
 		notificationEmailLocaleChinese: {
 			Subject: "[{{site_name}}] 通知邮箱验证码",
-			HTML: notificationEmailCard("#0ea5e9", "通知邮箱验证", `
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleChinese, "#0ea5e9", "通知邮箱验证", `
 <p>{{recipient_name}}，您好：</p>
 <p>您正在添加额外的通知邮箱，请输入以下验证码完成验证。</p>
 <p style="font-size: 32px; font-weight: 700; letter-spacing: 8px; text-align: center;">{{verification_code}}</p>
@@ -1227,9 +1338,25 @@ var notificationEmailOfficialTemplates = map[string]map[string]notificationEmail
 <p>Expiry time: <strong>{{expiry_time}}</strong></p>
 <p>Order ID: {{order_id}}</p>`),
 		},
+		notificationEmailLocaleJapanese: {
+			Subject: "[{{site_name}}] サブスクリプションの購入完了",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleJapanese, "#2563eb", "サブスクリプションが有効になりました", `
+<p>{{recipient_name}} 様</p>
+<p><strong>{{subscription_group}}</strong> のサブスクリプションが <strong>{{subscription_days}}</strong> 日間有効になりました。</p>
+<p>有効期限： <strong>{{expiry_time}}</strong></p>
+<p>注文番号： {{order_id}}</p>`),
+		},
+		notificationEmailLocaleTraditional: {
+			Subject: "[{{site_name}}] 訂閱成功",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleTraditional, "#2563eb", "訂閱已啟用", `
+<p>{{recipient_name}} 您好，</p>
+<p>您已啟用 <strong>{{subscription_group}}</strong> 的訂閱，有效期為 <strong>{{subscription_days}}</strong> 天。</p>
+<p>到期時間： <strong>{{expiry_time}}</strong></p>
+<p>訂單編號： {{order_id}}</p>`),
+		},
 		notificationEmailLocaleChinese: {
 			Subject: "[{{site_name}}] 订阅购买成功",
-			HTML: notificationEmailCard("#2563eb", "订阅已开通", `
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleChinese, "#2563eb", "订阅已开通", `
 <p>{{recipient_name}}，您好：</p>
 <p>您的 <strong>{{subscription_group}}</strong> 订阅已成功开通，有效期 <strong>{{subscription_days}}</strong> 天。</p>
 <p>到期时间：<strong>{{expiry_time}}</strong></p>
@@ -1245,9 +1372,25 @@ var notificationEmailOfficialTemplates = map[string]map[string]notificationEmail
 <p>Expiry time: <strong>{{expiry_time}}</strong></p>
 <p class="muted"><a href="{{unsubscribe_url}}">Unsubscribe from optional subscription reminders</a></p>`),
 		},
+		notificationEmailLocaleJapanese: {
+			Subject: "[{{site_name}}] サブスクリプションの期限まであと {{days_remaining}} 日",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleJapanese, "#f97316", "サブスクリプションの期限のお知らせ", `
+<p>{{recipient_name}} 様</p>
+<p><strong>{{subscription_group}}</strong> のサブスクリプションはあと <strong>{{days_remaining}}</strong> 日で終了します。</p>
+<p>有効期限： <strong>{{expiry_time}}</strong></p>
+<p class="muted"><a href="{{unsubscribe_url}}">期限のお知らせを停止する</a></p>`),
+		},
+		notificationEmailLocaleTraditional: {
+			Subject: "[{{site_name}}] 訂閱將於 {{days_remaining}} 天後到期",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleTraditional, "#f97316", "訂閱到期提醒", `
+<p>{{recipient_name}} 您好，</p>
+<p>您的 <strong>{{subscription_group}}</strong> 訂閱將於 <strong>{{days_remaining}}</strong> 天後到期。</p>
+<p>到期時間： <strong>{{expiry_time}}</strong></p>
+<p class="muted"><a href="{{unsubscribe_url}}">取消訂閱到期提醒</a></p>`),
+		},
 		notificationEmailLocaleChinese: {
 			Subject: "[{{site_name}}] 订阅将在 {{days_remaining}} 天后到期",
-			HTML: notificationEmailCard("#f97316", "订阅到期提醒", `
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleChinese, "#f97316", "订阅到期提醒", `
 <p>{{recipient_name}}，您好：</p>
 <p>您的 <strong>{{subscription_group}}</strong> 订阅将在 <strong>{{days_remaining}}</strong> 天后到期。</p>
 <p>到期时间：<strong>{{expiry_time}}</strong></p>
@@ -1264,9 +1407,27 @@ var notificationEmailOfficialTemplates = map[string]map[string]notificationEmail
 <p><a class="button" href="{{recharge_url}}">Recharge now</a></p>
 <p class="muted"><a href="{{unsubscribe_url}}">Unsubscribe from optional balance alerts</a></p>`),
 		},
+		notificationEmailLocaleJapanese: {
+			Subject: "[{{site_name}}] 残高低下のお知らせ",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleJapanese, "#d97706", "残高低下のお知らせ", `
+<p>{{recipient_name}} 様</p>
+<p>現在の残高 <strong>{{current_balance}}</strong> は通知の基準値 <strong>{{threshold}}</strong> を下回っています。</p>
+<p>サービスの利用を続けるには、お早めにチャージしてください。</p>
+<p><a class="button" href="{{recharge_url}}">チャージする</a></p>
+<p class="muted"><a href="{{unsubscribe_url}}">残高通知を停止する</a></p>`),
+		},
+		notificationEmailLocaleTraditional: {
+			Subject: "[{{site_name}}] 餘額不足提醒",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleTraditional, "#d97706", "餘額不足提醒", `
+<p>{{recipient_name}} 您好，</p>
+<p>目前餘額 <strong>{{current_balance}}</strong> 已低於提醒門檻 <strong>{{threshold}}</strong>。</p>
+<p>請及時儲值，以免服務中斷。</p>
+<p><a class="button" href="{{recharge_url}}">立即儲值</a></p>
+<p class="muted"><a href="{{unsubscribe_url}}">取消餘額提醒</a></p>`),
+		},
 		notificationEmailLocaleChinese: {
 			Subject: "[{{site_name}}] 余额不足提醒",
-			HTML: notificationEmailCard("#d97706", "余额不足提醒", `
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleChinese, "#d97706", "余额不足提醒", `
 <p>{{recipient_name}}，您好：</p>
 <p>您当前余额为 <strong>${{current_balance}}</strong>，已低于提醒阈值 <strong>${{threshold}}</strong>。</p>
 <p>请及时充值以免服务中断。</p>
@@ -1283,9 +1444,25 @@ var notificationEmailOfficialTemplates = map[string]map[string]notificationEmail
 <p>Current balance: <strong>${{current_balance}}</strong></p>
 <p>Order ID: {{order_id}}</p>`),
 		},
+		notificationEmailLocaleJapanese: {
+			Subject: "[{{site_name}}] チャージ完了",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleJapanese, "#16a34a", "チャージが完了しました", `
+<p>{{recipient_name}} 様</p>
+<p><strong>{{recharge_amount}}</strong> をチャージしました。</p>
+<p>現在の残高は <strong>{{current_balance}}</strong> です。</p>
+<p>注文番号： {{order_id}}</p>`),
+		},
+		notificationEmailLocaleTraditional: {
+			Subject: "[{{site_name}}] 餘額儲值成功",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleTraditional, "#16a34a", "儲值成功", `
+<p>{{recipient_name}} 您好，</p>
+<p>已儲值 <strong>{{recharge_amount}}</strong>。</p>
+<p>目前餘額為 <strong>{{current_balance}}</strong>。</p>
+<p>訂單編號： {{order_id}}</p>`),
+		},
 		notificationEmailLocaleChinese: {
 			Subject: "[{{site_name}}] 余额充值成功",
-			HTML: notificationEmailCard("#16a34a", "余额充值成功", `
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleChinese, "#16a34a", "余额充值成功", `
 <p>{{recipient_name}}，您好：</p>
 <p>您的余额充值 <strong>${{recharge_amount}}</strong> 已完成。</p>
 <p>当前余额：<strong>${{current_balance}}</strong></p>
@@ -1306,9 +1483,35 @@ var notificationEmailOfficialTemplates = map[string]map[string]notificationEmail
   <tr><td>Threshold</td><td>{{quota_threshold}}</td></tr>
 </table>`),
 		},
+		notificationEmailLocaleJapanese: {
+			Subject: "[{{site_name}}] アカウントの利用枠に関する通知 - {{account_name}}",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleJapanese, "#dc2626", "アカウントの利用枠に関する通知", `
+<p>上流アカウント <strong>{{account_name}}</strong> が通知の基準値に達しました。</p>
+<table style="width:100%;border-collapse:collapse;">
+  <tr><td>アカウント ID</td><td>{{account_id}}</td></tr>
+  <tr><td>プラットフォーム</td><td>{{platform}}</td></tr>
+  <tr><td>指標</td><td>{{quota_dimension}}</td></tr>
+  <tr><td>使用量 / 上限</td><td>{{quota_used}} / {{quota_limit}}</td></tr>
+  <tr><td>残り</td><td>{{quota_remaining}}</td></tr>
+  <tr><td>しきい値</td><td>{{quota_threshold}}</td></tr>
+</table>`),
+		},
+		notificationEmailLocaleTraditional: {
+			Subject: "[{{site_name}}] 帳號額度警示 - {{account_name}}",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleTraditional, "#dc2626", "帳號額度警示", `
+<p>上游帳號 <strong>{{account_name}}</strong> 已達額度警示門檻。</p>
+<table style="width:100%;border-collapse:collapse;">
+  <tr><td>帳號 ID</td><td>{{account_id}}</td></tr>
+  <tr><td>平台</td><td>{{platform}}</td></tr>
+  <tr><td>項目</td><td>{{quota_dimension}}</td></tr>
+  <tr><td>已使用 / 上限</td><td>{{quota_used}} / {{quota_limit}}</td></tr>
+  <tr><td>剩餘</td><td>{{quota_remaining}}</td></tr>
+  <tr><td>門檻</td><td>{{quota_threshold}}</td></tr>
+</table>`),
+		},
 		notificationEmailLocaleChinese: {
 			Subject: "[{{site_name}}] 账号限额告警 - {{account_name}}",
-			HTML: notificationEmailCard("#dc2626", "账号限额告警", `
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleChinese, "#dc2626", "账号限额告警", `
 <p>上游账号 <strong>{{account_name}}</strong> 已触发配置的额度告警阈值。</p>
 <table style="width:100%;border-collapse:collapse;">
   <tr><td>账号 ID</td><td>{{account_id}}</td></tr>
@@ -1334,9 +1537,35 @@ var notificationEmailOfficialTemplates = map[string]map[string]notificationEmail
 </table>
 <p>Please review your request content to avoid future service interruptions.</p>`),
 		},
+		notificationEmailLocaleJapanese: {
+			Subject: "[{{site_name}}] リスク管理に関するお知らせ",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleJapanese, "#ef4444", "リスク管理に関するお知らせ", `
+<p>{{recipient_name}} 様</p>
+<p>API リクエストがコンテンツ審査またはリスク管理の規則に該当しました。</p>
+<table style="width:100%;border-collapse:collapse;">
+  <tr><td>検知時刻</td><td>{{triggered_at}}</td></tr>
+  <tr><td>グループ</td><td>{{group_name}}</td></tr>
+  <tr><td>分類 / スコア</td><td>{{moderation_category}} / {{moderation_score}}</td></tr>
+  <tr><td>違反回数</td><td>{{violation_count}} / {{ban_threshold}}</td></tr>
+</table>
+<p>サービスの停止を避けるため、送信内容をご確認ください。</p>`),
+		},
+		notificationEmailLocaleTraditional: {
+			Subject: "[{{site_name}}] 風險控管通知",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleTraditional, "#ef4444", "風險控管通知", `
+<p>{{recipient_name}} 您好，</p>
+<p>您的 API 請求觸發了平台的內容審核或風險控管規則。</p>
+<table style="width:100%;border-collapse:collapse;">
+  <tr><td>觸發時間</td><td>{{triggered_at}}</td></tr>
+  <tr><td>群組</td><td>{{group_name}}</td></tr>
+  <tr><td>類別 / 分數</td><td>{{moderation_category}} / {{moderation_score}}</td></tr>
+  <tr><td>違規次數</td><td>{{violation_count}} / {{ban_threshold}}</td></tr>
+</table>
+<p>請檢查請求內容，以免服務中斷。</p>`),
+		},
 		notificationEmailLocaleChinese: {
 			Subject: "[{{site_name}}] 账户风控提醒",
-			HTML: notificationEmailCard("#ef4444", "账户风控提醒", `
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleChinese, "#ef4444", "账户风控提醒", `
 <p>{{recipient_name}}，您好：</p>
 <p>您的 API 请求触发了平台内容审核/风控策略。</p>
 <table style="width:100%;border-collapse:collapse;">
@@ -1362,9 +1591,35 @@ var notificationEmailOfficialTemplates = map[string]map[string]notificationEmail
 </table>
 <p>Please contact the administrator if you need to appeal or restore access.</p>`),
 		},
+		notificationEmailLocaleJapanese: {
+			Subject: "[{{site_name}}] リスク管理によるアカウント停止",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleJapanese, "#b91c1c", "アカウント停止", `
+<p>{{recipient_name}} 様</p>
+<p>審査規則に複数回該当したため、アカウントは自動的に停止されました。</p>
+<table style="width:100%;border-collapse:collapse;">
+  <tr><td>停止時刻</td><td>{{triggered_at}}</td></tr>
+  <tr><td>グループ</td><td>{{group_name}}</td></tr>
+  <tr><td>分類 / スコア</td><td>{{moderation_category}} / {{moderation_score}}</td></tr>
+  <tr><td>違反回数</td><td>{{violation_count}} / {{ban_threshold}}</td></tr>
+</table>
+<p>異議申し立てや利用再開については管理者にお問い合わせください。</p>`),
+		},
+		notificationEmailLocaleTraditional: {
+			Subject: "[{{site_name}}] 帳號因風險控管而停用",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleTraditional, "#b91c1c", "帳號已停用", `
+<p>{{recipient_name}} 您好，</p>
+<p>您的帳號多次觸發平台的審核規則，系統已自動停用帳號。</p>
+<table style="width:100%;border-collapse:collapse;">
+  <tr><td>停用時間</td><td>{{triggered_at}}</td></tr>
+  <tr><td>群組</td><td>{{group_name}}</td></tr>
+  <tr><td>類別 / 分數</td><td>{{moderation_category}} / {{moderation_score}}</td></tr>
+  <tr><td>違規次數</td><td>{{violation_count}} / {{ban_threshold}}</td></tr>
+</table>
+<p>若要申訴或恢復使用，請聯絡管理員。</p>`),
+		},
 		notificationEmailLocaleChinese: {
 			Subject: "[{{site_name}}] 账户已被禁用",
-			HTML: notificationEmailCard("#b91c1c", "账户已被禁用", `
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleChinese, "#b91c1c", "账户已被禁用", `
 <p>{{recipient_name}}，您好：</p>
 <p>您的账户在统计周期内多次触发平台内容审核/风控规则，系统已自动禁用该账户。</p>
 <table style="width:100%;border-collapse:collapse;">
@@ -1390,9 +1645,35 @@ var notificationEmailOfficialTemplates = map[string]map[string]notificationEmail
 </table>
 <p>If you believe this is a mistake, try rephrasing your request, or apply for authorized security access.</p>`),
 		},
+		notificationEmailLocaleJapanese: {
+			Subject: "[{{site_name}}] セキュリティポリシーに関する通知",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleJapanese, "#ef4444", "セキュリティポリシーに関する通知", `
+<p>{{recipient_name}} 様</p>
+<p>上流プロバイダーのセキュリティポリシーによりリクエストが拒否されました。</p>
+<table style="width:100%;border-collapse:collapse;table-layout:fixed;">
+  <tr><td style="width:128px;vertical-align:top;">検知時刻</td><td style="overflow-wrap:anywhere;word-break:break-word;">{{triggered_at}}</td></tr>
+  <tr><td style="width:128px;vertical-align:top;">モデル</td><td style="overflow-wrap:anywhere;word-break:break-word;">{{model}}</td></tr>
+  <tr><td style="width:128px;vertical-align:top;">グループ</td><td style="overflow-wrap:anywhere;word-break:break-word;">{{group_name}}</td></tr>
+  <tr><td style="width:128px;vertical-align:top;">プロバイダーからのメッセージ</td><td style="overflow-wrap:anywhere;word-break:break-all;white-space:pre-wrap;">{{upstream_message}}</td></tr>
+</table>
+<p>誤判定と思われる場合は内容を見直すか、正式なアクセス権を申請してください。</p>`),
+		},
+		notificationEmailLocaleTraditional: {
+			Subject: "[{{site_name}}] 資訊安全政策通知",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleTraditional, "#ef4444", "資訊安全政策通知", `
+<p>{{recipient_name}} 您好，</p>
+<p>上游供應商依資訊安全政策封鎖了您的請求。</p>
+<table style="width:100%;border-collapse:collapse;table-layout:fixed;">
+  <tr><td style="width:128px;vertical-align:top;">觸發時間</td><td style="overflow-wrap:anywhere;word-break:break-word;">{{triggered_at}}</td></tr>
+  <tr><td style="width:128px;vertical-align:top;">模型</td><td style="overflow-wrap:anywhere;word-break:break-word;">{{model}}</td></tr>
+  <tr><td style="width:128px;vertical-align:top;">群組</td><td style="overflow-wrap:anywhere;word-break:break-word;">{{group_name}}</td></tr>
+  <tr><td style="width:128px;vertical-align:top;">上游訊息</td><td style="overflow-wrap:anywhere;word-break:break-all;white-space:pre-wrap;">{{upstream_message}}</td></tr>
+</table>
+<p>若您認為判定有誤，請檢查請求內容或申請正式授權。</p>`),
+		},
 		notificationEmailLocaleChinese: {
 			Subject: "[{{site_name}}] 网络安全策略拦截提醒",
-			HTML: notificationEmailCard("#ef4444", "网络安全策略拦截提醒", `
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleChinese, "#ef4444", "网络安全策略拦截提醒", `
 <p>{{recipient_name}}，您好：</p>
 <p>您的请求被上游服务商的网络安全策略（cyber policy）拦截。</p>
 <table style="width:100%;border-collapse:collapse;table-layout:fixed;">
@@ -1415,9 +1696,29 @@ var notificationEmailOfficialTemplates = map[string]map[string]notificationEmail
 <p><strong>Fired at</strong>: {{triggered_at}}</p>
 <p><strong>Description</strong>: {{alert_description}}</p>`),
 		},
+		notificationEmailLocaleJapanese: {
+			Subject: "[運用アラート][{{severity}}] {{rule_name}}",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleJapanese, "#ea580c", "運用アラート", `
+<p><strong>ルール</strong>: {{rule_name}}</p>
+<p><strong>重要度</strong>: {{severity}}</p>
+<p><strong>状態</strong>: {{alert_status}}</p>
+<p><strong>指標</strong>: {{metric_type}} {{operator}} {{metric_value}} (しきい値 {{threshold_value}})</p>
+<p><strong>発生時刻</strong>: {{triggered_at}}</p>
+<p><strong>説明</strong>: {{alert_description}}</p>`),
+		},
+		notificationEmailLocaleTraditional: {
+			Subject: "[維運警示][{{severity}}] {{rule_name}}",
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleTraditional, "#ea580c", "維運警示", `
+<p><strong>規則</strong>: {{rule_name}}</p>
+<p><strong>嚴重程度</strong>: {{severity}}</p>
+<p><strong>狀態</strong>: {{alert_status}}</p>
+<p><strong>指標</strong>: {{metric_type}} {{operator}} {{metric_value}} (門檻 {{threshold_value}})</p>
+<p><strong>觸發時間</strong>: {{triggered_at}}</p>
+<p><strong>說明</strong>: {{alert_description}}</p>`),
+		},
 		notificationEmailLocaleChinese: {
 			Subject: "[运维告警][{{severity}}] {{rule_name}}",
-			HTML: notificationEmailCard("#ea580c", "运维告警", `
+			HTML: notificationEmailLocalizedCard(notificationEmailLocaleChinese, "#ea580c", "运维告警", `
 <p><strong>规则</strong>：{{rule_name}}</p>
 <p><strong>严重级别</strong>：{{severity}}</p>
 <p><strong>状态</strong>：{{alert_status}}</p>
@@ -1431,6 +1732,14 @@ var notificationEmailOfficialTemplates = map[string]map[string]notificationEmail
 			Subject: "[Ops Report] {{report_name}}",
 			HTML:    notificationEmailOpsScheduledReportTemplate(notificationEmailDefaultLocale),
 		},
+		notificationEmailLocaleJapanese: {
+			Subject: "[運用レポート] {{report_name}}",
+			HTML:    notificationEmailOpsScheduledReportTemplate(notificationEmailLocaleJapanese),
+		},
+		notificationEmailLocaleTraditional: {
+			Subject: "[維運報表] {{report_name}}",
+			HTML:    notificationEmailOpsScheduledReportTemplate(notificationEmailLocaleTraditional),
+		},
 		notificationEmailLocaleChinese: {
 			Subject: "[运维报表] {{report_name}}",
 			HTML:    notificationEmailOpsScheduledReportTemplate(notificationEmailLocaleChinese),
@@ -1439,6 +1748,43 @@ var notificationEmailOfficialTemplates = map[string]map[string]notificationEmail
 }
 
 func notificationEmailOpsScheduledReportTemplate(locale string) string {
+	if locale == notificationEmailLocaleJapanese || locale == notificationEmailLocaleTraditional {
+		// 仅转换内置报表的固定标签，业务字段在渲染时另行填入。
+		var labels []string
+		for _, text := range [][3]string{
+			{"lang=\"en\"", "lang=\"ja\"", "lang=\"zh-TW\""},
+			{"Operations report", "運用レポート", "維運報表"},
+			{"runtime overview", "の稼働状況", "執行概況"},
+			{">Report<", ">レポート<", ">報表<"},
+			{">Type<", ">種類<", ">類型<"},
+			{"Reporting period", "集計期間", "統計期間"},
+			{"} to {", "} ～ {", "} 至 {"},
+			{"Request Overview", "リクエスト概要", "請求概況"},
+			{"Total Requests", "総リクエスト数", "請求總數"},
+			{"Successful Requests", "成功数", "成功請求"},
+			{"SLA Errors", "SLA エラー", "SLA 錯誤"},
+			{"Business Limited", "業務上の制限", "業務限制"},
+			{"Reliability", "信頼性", "可靠度"},
+			{"Upstream Error Rate (excluding 429 / 529)", "上流エラー率（429 / 529 を除く）", "上游錯誤率（不含 429 / 529）"},
+			{"Upstream Errors (excluding 429 / 529)", "上流エラー数（429 / 529 を除く）", "上游錯誤數（不含 429 / 529）"},
+			{"Upstream 429 / 529", "上流 429 / 529", "上游 429 / 529"},
+			{"Error Rate", "エラー率", "錯誤率"},
+			{"Request Latency", "リクエストの遅延", "請求延遲"},
+			{"Latency", "遅延", "延遲"},
+			{"Time to First Token", "最初のトークンまでの時間", "首個 Token 等待時間"},
+			{"Throughput", "スループット", "吞吐量"},
+			{"Tokens Consumed", "トークン消費量", "Token 消耗量"},
+			{"(current / peak / average)", "（現在 / 最大 / 平均）", "（目前 / 峰值 / 平均）"},
+			{"This email was sent automatically by {{site_name}}. Please do not reply directly.", "{{site_name}} からの自動送信メールです。返信はご遠慮ください。", "此信由 {{site_name}} 自動寄出，請勿直接回覆。"},
+		} {
+			translated := text[1]
+			if locale == notificationEmailLocaleTraditional {
+				translated = text[2]
+			}
+			labels = append(labels, text[0], translated)
+		}
+		return strings.NewReplacer(labels...).Replace(notificationEmailOpsScheduledReportTemplate(notificationEmailDefaultLocale))
+	}
 	if normalizeNotificationLocale(locale) == notificationEmailLocaleChinese {
 		return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -1631,6 +1977,19 @@ func notificationEmailOpsScheduledReportTemplate(locale string) string {
 }
 
 func notificationEmailCard(accent, title, content string) string {
+	return notificationEmailLocalizedCard(notificationEmailDefaultLocale, accent, title, content)
+}
+
+func notificationEmailLocalizedCard(locale, accent, title, content string) string {
+	footer := "This email was sent by {{site_name}}. Please do not reply directly."
+	switch locale {
+	case notificationEmailLocaleJapanese:
+		footer = "{{site_name}} からの自動送信メールです。返信はご遠慮ください。"
+	case notificationEmailLocaleTraditional:
+		footer = "此信由 {{site_name}} 自動寄出，請勿直接回覆。"
+	case notificationEmailLocaleChinese:
+		footer = "此邮件由 {{site_name}} 自动发送，请勿直接回复。"
+	}
 	return `<!DOCTYPE html>
 <html>
 <head>
@@ -1651,7 +2010,7 @@ func notificationEmailCard(accent, title, content string) string {
   <div class="container">
     <div class="header"><h1>` + title + `</h1></div>
     <div class="content">` + content + `</div>
-    <div class="footer">This email was sent by {{site_name}}. Please do not reply directly.</div>
+    <div class="footer">` + footer + `</div>
   </div>
 </body>
 </html>`

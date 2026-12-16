@@ -37,6 +37,7 @@ func RegisterUserRoutes(
 				user.POST("/mcp/authorize", h.MCPOAuth.Decide)
 			}
 			user.PUT("/password", h.User.ChangePassword)
+			user.PUT("/notification-locale", h.User.UpdateNotificationLocale)
 			user.PUT("", h.User.UpdateProfile)
 			user.GET("/aff", h.User.GetAffiliate)
 			user.POST("/aff/transfer", h.User.TransferAffiliateQuota)
