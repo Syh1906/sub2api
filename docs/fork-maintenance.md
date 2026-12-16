@@ -39,6 +39,12 @@
 
 ## 自有功能与修复
 
+### 按付款时间切换文字兑换码退款条件
+
+运营方可在所有支付服务实例设置环境变量 `TEXT_VOUCHER_UNREDEEMED_FROM`，使用含时区的 RFC 3339 时间。重启后，付款时间达到该时刻的文字订单仅在购买后 14 天内且兑换码未兑换时可申请全额退款。已兑换但尚未消费的订单同样不可退。此前付款的订单仍按整笔积分未消费判断。未配置时沿用原规则，格式错误时启动失败。已受理的退款继续按原流程处理，无需数据库迁移。
+
+[列表和详情](../backend/internal/service/text_purchase_detail.go)返回 `voucher.refund_requires_unredeemed` 标明本单是否适用新规则，`refund_eligible` 表示当前资格。新规则下已兑换的订单返回 `reason=redeemed`。[申请退款](../backend/internal/service/text_purchase_refund.go)在锁定购买者和订单后重新判断，条件不符时返回 HTTP 409 和 `REFUND_INELIGIBLE`，不冻结兑换码或扣除余额。[边界测试](../backend/internal/service/text_purchase_time_test.go)和 [PostgreSQL 交易测试](../backend/internal/payment/integration/text_purchase_postgres_test.go)覆盖生效时刻、14 天期限、旧单、新单和兑换与退款并发。测试使用模拟商户。
+
 ### 日文与繁体中文通知邮件（v0.2.22-fork.14）
 
 [正式版 v0.2.22-fork.14](https://github.com/Syh1906/sub2api/releases/tag/v0.2.22-fork.14) 包含[通知语言同步和模板](https://github.com/Syh1906/sub2api/commit/847ca6aeabd81b1e5ba7e5a99d89a3b3c226f5f3)及[首屏配置修复](https://github.com/Syh1906/sub2api/commit/5eaf246418354ed80b49ba730554a2756fe53d02)。服务端注入的页面配置与公开接口共用同一语言同步标记。

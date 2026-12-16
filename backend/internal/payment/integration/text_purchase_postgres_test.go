@@ -290,4 +290,53 @@ func TestTextPurchasePostgres(t *testing.T) {
 	verifyRefundRecovery(t, ent, svc, redeem, purchase, &merchantStatus, &queryTransaction, &refunds)
 	operator := ent.User.Create().SetEmail("orders-admin@example.invalid").SetUsername("operator").SetRole("admin").SetPasswordHash("fixture").SaveX(ctx)
 	verifyOrderUsageHTTP(t, svc, users, u.ID, operator.ID, h.ID, hc)
+	t.Run("unredeemed refunds", func(t *testing.T) {
+		order, code := purchase(10, "policy-change")
+		before := balance()
+		_, err := redeem.Redeem(ctx, u.ID, code)
+		require.NoError(t, err)
+		detail, err := svc.TextDetail(ctx, order, true)
+		require.NoError(t, err)
+		require.True(t, detail.RefundEligible, "original policy covers unused points")
+
+		cfg := &config.Config{TextVoucherUnredeemedFrom: *order.PaidAt}
+		current := service.ProvidePaymentService(ent, payment.NewRegistry(), nil, redeem, nil, service.NewPaymentConfigService(ent, settings, nil), users, nil, nil, nil, cfg)
+		summary, err := current.TextVoucherSummaries(ctx, []*dbent.PaymentOrder{order})
+		require.NoError(t, err)
+		require.True(t, summary[order.ID].RefundRequiresUnredeemed)
+		require.False(t, summary[order.ID].RefundEligible)
+		require.Equal(t, "redeemed", summary[order.ID].Reason)
+		require.ErrorContains(t, current.RequestRefund(ctx, order.ID, u.ID, "unused"), "REFUND_INELIGIBLE")
+		require.Equal(t, before+10, balance())
+		require.Equal(t, service.OrderStatusCompleted, ent.PaymentOrder.GetX(ctx, order.ID).Status)
+		require.NoError(t, svc.RequestRefund(ctx, order.ID, u.ID, "previous policy"))
+		require.Equal(t, before, balance())
+
+		unused, unusedCode := purchase(20, "new-unredeemed")
+		detail, err = current.TextDetail(ctx, unused, true)
+		require.NoError(t, err)
+		require.True(t, detail.RefundRequiresUnredeemed)
+		require.True(t, detail.RefundEligible)
+		require.NoError(t, current.RequestRefund(ctx, unused.ID, u.ID, "unused"))
+		_, err = redeem.Redeem(ctx, u.ID, unusedCode)
+		require.Error(t, err)
+		require.Equal(t, before, balance())
+
+		race, raceCode := purchase(10, "new-policy-race")
+		start := make(chan struct{})
+		redeemed, requested := make(chan error, 1), make(chan error, 1)
+		go func() { <-start; _, err := redeem.Redeem(ctx, u.ID, raceCode); redeemed <- err }()
+		go func() { <-start; requested <- current.RequestRefund(ctx, race.ID, u.ID, "concurrent") }()
+		close(start)
+		redeemErr, refundErr := <-redeemed, <-requested
+		require.NotEqual(t, redeemErr == nil, refundErr == nil)
+		if redeemErr == nil {
+			require.ErrorContains(t, refundErr, "REFUND_INELIGIBLE")
+			require.Equal(t, service.OrderStatusCompleted, ent.PaymentOrder.GetX(ctx, race.ID).Status)
+			require.Equal(t, before+10, balance())
+		} else {
+			require.Equal(t, service.OrderStatusRefundRequested, ent.PaymentOrder.GetX(ctx, race.ID).Status)
+			require.Equal(t, before, balance())
+		}
+	})
 }

@@ -12,14 +12,15 @@ import (
 )
 
 type TextVoucherDetail struct {
-	Code            string     `json:"code,omitempty"`
-	RedeemedAt      *time.Time `json:"redeemed_at,omitempty"`
-	Spent           float64    `json:"spent"`
-	HistoricalSpent float64    `json:"historical_spent"`
-	AdjustedPoints  float64    `json:"adjusted_points"`
-	Remaining       float64    `json:"remaining"`
-	RefundEligible  bool       `json:"refund_eligible"`
-	Reason          string     `json:"reason,omitempty"`
+	Code                     string     `json:"code,omitempty"`
+	RedeemedAt               *time.Time `json:"redeemed_at,omitempty"`
+	Spent                    float64    `json:"spent"`
+	HistoricalSpent          float64    `json:"historical_spent"`
+	AdjustedPoints           float64    `json:"adjusted_points"`
+	Remaining                float64    `json:"remaining"`
+	RefundEligible           bool       `json:"refund_eligible"`
+	RefundRequiresUnredeemed bool       `json:"refund_requires_unredeemed"`
+	Reason                   string     `json:"reason,omitempty"`
 }
 
 // TextVoucherSummaries loads a page of fulfillment states without retrieving redeem codes.
@@ -57,10 +58,13 @@ func (s *PaymentService) TextVoucherSummaries(ctx context.Context, orders []*dbe
 			return nil, err
 		}
 		o := paid[id]
+		d.RefundRequiresUnredeemed = s.textRefundRequiresUnredeemed(*o.PaidAt)
 		switch {
 		case held || o.Status == OrderStatusRefunded:
 			d.Remaining = 0
 			d.Reason = "refund"
+		case d.RefundRequiresUnredeemed && d.RedeemedAt != nil:
+			d.Reason = "redeemed"
 		case d.Spent > 0:
 			d.Reason = "spent"
 		case textRefundExpired(*o.PaidAt, now):

@@ -52,7 +52,11 @@ func readRefundLot(ctx context.Context, c *dbent.Client, id int64) (textRefundLo
 	return lot, err
 }
 
-// Hold this order's unused points before an operator contacts the provider.
+func (s *PaymentService) textRefundRequiresUnredeemed(paidAt time.Time) bool {
+	return !s.textVoucherUnredeemedFrom.IsZero() && !paidAt.Before(s.textVoucherUnredeemedFrom)
+}
+
+// Hold the voucher or the original purchase's unused points under the buyer lock.
 func (s *PaymentService) requestTextRefund(ctx context.Context, oid, uid int64, reason string) error {
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
@@ -78,6 +82,9 @@ func (s *PaymentService) requestTextRefund(ctx context.Context, oid, uid int64, 
 	}
 	if lot.held || lot.spent != 0 {
 		return infraerrors.Conflict("REFUND_INELIGIBLE", "points already used or held")
+	}
+	if lot.redeemed.Valid && s.textRefundRequiresUnredeemed(*o.PaidAt) {
+		return infraerrors.Conflict("REFUND_INELIGIBLE", "voucher already redeemed")
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE text_purchase_vouchers SET refund_hold=true WHERE order_id=$1", oid); err != nil {
 		return err

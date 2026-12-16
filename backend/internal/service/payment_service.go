@@ -196,6 +196,8 @@ type TopUsersByCurrency map[string][]TopUserStat
 // --- Service ---
 
 type PaymentService struct {
+	textVoucherUnredeemedFrom time.Time
+
 	providerMu               sync.Mutex
 	providersLoaded          bool
 	entClient                *dbent.Client

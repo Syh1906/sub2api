@@ -110,6 +110,17 @@ func TestLoadRequestBodyMemoryBudget(t *testing.T) {
 	})
 }
 
+func TestLoadTextVoucherRefundPolicy(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("TEXT_VOUCHER_UNREDEEMED_FROM", "2027-01-01T08:00:00+08:00")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, "2027-01-01T00:00:00Z", cfg.TextVoucherUnredeemedFrom.UTC().Format(time.RFC3339))
+	t.Setenv("TEXT_VOUCHER_UNREDEEMED_FROM", "2027-01-01")
+	_, err = Load()
+	require.ErrorContains(t, err, "TEXT_VOUCHER_UNREDEEMED_FROM")
+}
+
 func TestLoadDefaultModelsListReadMaxBytes(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	cfg, err := Load()

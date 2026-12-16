@@ -113,6 +113,8 @@ type Config struct {
 
 	// Enforce only API-key spending windows in simple mode.
 	SimpleModeKeyRateLimitEnabled bool `mapstructure:"simple_mode_key_rate_limit_enabled" yaml:"simple_mode_key_rate_limit_enabled"`
+
+	TextVoucherUnredeemedFrom time.Time `mapstructure:"-" yaml:"-" json:"-"`
 }
 
 // SimpleModeConfig controls startup behavior in simple mode.
@@ -2078,6 +2080,13 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 		cfg.Totp.EncryptionKeyConfigured = true
 	}
 
+	if raw, ok := os.LookupEnv("TEXT_VOUCHER_UNREDEEMED_FROM"); ok {
+		from, err := time.Parse(time.RFC3339, raw)
+		if err != nil || from.IsZero() {
+			return nil, fmt.Errorf("TEXT_VOUCHER_UNREDEEMED_FROM must be a nonzero RFC3339 timestamp with time zone")
+		}
+		cfg.TextVoucherUnredeemedFrom = from
+	}
 	originalJWTSecret := cfg.JWT.Secret
 	if allowMissingJWTSecret && originalJWTSecret == "" {
 		// 启动阶段允许先无 JWT 密钥，后续在数据库初始化后补齐。
