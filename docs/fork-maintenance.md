@@ -39,7 +39,9 @@
 
 ## 自有功能与修复
 
-### 日文与繁体中文通知邮件（待发布）
+### 日文与繁体中文通知邮件（v0.2.22-fork.14）
+
+[正式版 v0.2.22-fork.14](https://github.com/Syh1906/sub2api/releases/tag/v0.2.22-fork.14) 包含[通知语言同步和模板](https://github.com/Syh1906/sub2api/commit/847ca6aeabd81b1e5ba7e5a99d89a3b3c226f5f3)及[首屏配置修复](https://github.com/Syh1906/sub2api/commit/5eaf246418354ed80b49ba730554a2756fe53d02)。服务端注入的页面配置与公开接口共用同一语言同步标记。
 
 [通知邮件服务](../backend/internal/service/notification_email_service.go)为 13 类内置事件增加日文和繁体中文模板。保留原有英文、中文模板和自定义内容。验证码与密码重置沿用请求语言，通过常规登录流程签发令牌或创建订单时记录收件人语言，供未指定语言的后续通知使用。公开设置中的 `notification_locale_supported` 表示支持语言同步。已登录客户端可在切换语言后向 `PUT /api/v1/user/notification-locale` 提交 `{"locale":"ja"}` 更新本人的通知偏好，支持 `en`、`zh`、`zh-CN`、`zh-TW` 和 `ja`。无匹配项时使用英文。限额告警的日、周和总限额标签，以及定时报表的标题和表头，都按收件人语言显示。错误原文和自定义字段保持不变。管理员可在[邮件模板编辑器](../frontend/src/views/admin/settings/EmailTemplateEditor.vue)切换新增语种。无需数据库迁移。
 
