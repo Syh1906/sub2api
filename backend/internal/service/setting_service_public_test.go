@@ -267,6 +267,18 @@ func TestSettingService_GetPublicSettings_SubscriptionEnabledOnlyExplicitFalseDi
 	}
 }
 
+func TestSettingService_PublicSettingsNotificationLocale(t *testing.T) {
+	svc := NewSettingService(&settingPublicRepoStub{values: map[string]string{}}, &config.Config{})
+	settings, err := svc.GetPublicSettings(context.Background())
+	require.NoError(t, err)
+	require.True(t, settings.NotificationLocaleSupported)
+	raw, err := svc.GetPublicSettingsForInjection(context.Background())
+	require.NoError(t, err)
+	payload, ok := raw.(*PublicSettingsInjectionPayload)
+	require.True(t, ok)
+	require.Equal(t, settings.NotificationLocaleSupported, payload.NotificationLocaleSupported)
+}
+
 // The SSR injection payload must mirror the switch so the opt-out flag does not
 // flicker off on first render before the async public-settings fetch resolves.
 func TestSettingService_GetPublicSettingsForInjection_MirrorsSubscriptionEnabled(t *testing.T) {
