@@ -1,6 +1,23 @@
 package service
 
-import "context"
+import (
+	"context"
+	"log/slog"
+)
+
+// 结算可能晚于临时凭证过期。按计费记录的原 Key 编号定位认证缓存。
+func (s *APIKeyService) invalidateExhaustedKey(ctx context.Context, key *APIKey) {
+	if !IsTemporaryKey(key.Key) {
+		s.InvalidateAuthCacheByKey(ctx, key.Key)
+		return
+	}
+	original, owner, err := s.apiKeyRepo.GetKeyAndOwnerID(ctx, key.ID)
+	if err != nil || owner != key.UserID {
+		slog.Warn("cannot resolve exhausted API key for cache invalidation", "key_id", key.ID, "error", err)
+		return
+	}
+	s.InvalidateAuthCacheByKey(ctx, original)
+}
 
 // InvalidateAuthCacheByKey 清除指定 API Key 的认证缓存
 func (s *APIKeyService) InvalidateAuthCacheByKey(ctx context.Context, key string) {

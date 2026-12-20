@@ -101,6 +101,10 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 
 		// ── 2. 验证 Key 存在 ─────────────────────────────────────────
 
+		if service.IsTemporaryKey(apiKeyString) && !temporaryKeyRoute(c.Request) {
+			AbortWithError(c, 403, "PERMISSION_DENIED", "Temporary keys are limited to model discovery and text generation")
+			return
+		}
 		apiKey, err := apiKeyService.GetByKey(c.Request.Context(), apiKeyString)
 		if err != nil {
 			if errors.Is(err, service.ErrAPIKeyNotFound) {
@@ -380,6 +384,21 @@ func isAsyncImageTaskRead(method, path string) bool {
 		return false
 	}
 	return strings.HasPrefix(path, "/v1/images/tasks/") || strings.HasPrefix(path, "/images/tasks/")
+}
+
+func temporaryKeyRoute(r *http.Request) bool {
+	path := r.URL.Path
+	switch r.Method {
+	case http.MethodGet:
+		return path == "/v1/models" || path == "/v1beta/models" || strings.HasPrefix(path, "/v1/models/") || strings.HasPrefix(path, "/v1beta/models/")
+	case http.MethodPost:
+		switch path {
+		case "/v1/messages", "/v1/messages/count_tokens", "/v1/chat/completions", "/v1/responses", "/responses", "/chat/completions":
+			return true
+		}
+		return strings.HasPrefix(path, "/v1beta/models/") && (strings.HasSuffix(path, ":generateContent") || strings.HasSuffix(path, ":streamGenerateContent") || strings.HasSuffix(path, ":countTokens"))
+	}
+	return false
 }
 
 // GetAPIKeyFromContext 从上下文中获取API key

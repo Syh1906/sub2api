@@ -533,6 +533,37 @@ func TestAPIKeyService_InvalidateAuthCacheByGroupID(t *testing.T) {
 	require.Len(t, cache.deleteAuthKeys, 2)
 }
 
+type quotaExhaustedBillingRepo struct{ UsageBillingRepository }
+
+func (quotaExhaustedBillingRepo) Apply(context.Context, *UsageBillingCommand) (*UsageBillingApplyResult, error) {
+	return &UsageBillingApplyResult{Applied: true, APIKeyQuotaExhausted: true}, nil
+}
+
+type billedKeyRepo struct{ authRepoStub }
+
+func (*billedKeyRepo) GetKeyAndOwnerID(_ context.Context, id int64) (string, int64, error) {
+	if id != 13 {
+		return "", 0, ErrAPIKeyNotFound
+	}
+	return "original-test-key", 7, nil
+}
+
+func TestTemporaryKeyBillingInvalidatesOriginalKeyCache(t *testing.T) {
+	for _, credential := range []string{"original-test-key", temporaryKeyPrefix + strings.Repeat("a", 64)} {
+		cache := &authCacheStub{}
+		svc := NewAPIKeyService(&billedKeyRepo{}, nil, nil, nil, nil, cache, nil)
+		params := &postUsageBillingParams{
+			Cost: &CostBreakdown{ActualCost: 0.1, TotalCost: 0.1}, User: &User{ID: 7},
+			APIKey:  &APIKey{ID: 13, UserID: 7, Key: credential, Quota: 0.1},
+			Account: &Account{ID: 9}, APIKeyService: svc,
+		}
+		applied, err := applyUsageBilling(context.Background(), "test-usage", nil, params, &billingDeps{deferredService: &DeferredService{}}, quotaExhaustedBillingRepo{})
+		require.NoError(t, err)
+		require.True(t, applied)
+		require.Equal(t, []string{svc.authCacheKey("original-test-key")}, cache.deleteAuthKeys)
+	}
+}
+
 func TestAPIKeyService_InvalidateAuthCacheByKey(t *testing.T) {
 	cache := &authCacheStub{}
 	repo := &authRepoStub{

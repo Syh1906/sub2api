@@ -128,23 +128,29 @@ func (r *apiKeyRepository) GetByKey(ctx context.Context, key string) (*service.A
 }
 
 func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
-	m, err := r.activeQuery().
-		Where(apikey.KeyEQ(key)).
-		Select(
-			apikey.FieldID,
-			apikey.FieldUserID,
-			apikey.FieldGroupID,
-			apikey.FieldName,
-			apikey.FieldStatus,
-			apikey.FieldIPWhitelist,
-			apikey.FieldIPBlacklist,
-			apikey.FieldQuota,
-			apikey.FieldQuotaUsed,
-			apikey.FieldExpiresAt,
-			apikey.FieldRateLimit5h,
-			apikey.FieldRateLimit1d,
-			apikey.FieldRateLimit7d,
-		).
+	return r.getForAuth(ctx, r.activeQuery().Where(apikey.KeyEQ(key)))
+}
+
+func (r *apiKeyRepository) GetOwnedKeyForAuth(ctx context.Context, userID, keyID int64) (*service.APIKey, error) {
+	return r.getForAuth(ctx, r.activeQuery().Where(apikey.IDEQ(keyID), apikey.UserIDEQ(userID)), user.FieldSessionVersion, user.FieldPasswordHash)
+}
+
+func (r *apiKeyRepository) getForAuth(ctx context.Context, query *dbent.APIKeyQuery, sessionFields ...string) (*service.APIKey, error) {
+	m, err := query.Select(
+		apikey.FieldID,
+		apikey.FieldUserID,
+		apikey.FieldGroupID,
+		apikey.FieldName,
+		apikey.FieldStatus,
+		apikey.FieldIPWhitelist,
+		apikey.FieldIPBlacklist,
+		apikey.FieldQuota,
+		apikey.FieldQuotaUsed,
+		apikey.FieldExpiresAt,
+		apikey.FieldRateLimit5h,
+		apikey.FieldRateLimit1d,
+		apikey.FieldRateLimit7d,
+	).
 		WithUser(func(q *dbent.UserQuery) {
 			q.Select(
 				user.FieldID,
@@ -165,6 +171,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 				user.FieldLastActiveAt,
 				user.FieldRpmLimit,
 			)
+			q.Select(sessionFields...)
 			q.WithAllowedGroups(func(gq *dbent.GroupQuery) {
 				gq.Select(group.FieldID)
 			})

@@ -42,6 +42,36 @@ func NewAPIKeyCache(rdb *redis.Client) service.APIKeyCache {
 	return &apiKeyCache{rdb: rdb}
 }
 
+func (c *apiKeyCache) StoreTemporaryKey(ctx context.Context, digest string, binding service.TemporaryKeyBinding, ttl time.Duration) error {
+	payload, err := json.Marshal(binding)
+	if err != nil {
+		return err
+	}
+	return c.rdb.Set(ctx, "apikey:temporary:"+digest, payload, ttl).Err()
+}
+
+func (c *apiKeyCache) ReadTemporaryKey(ctx context.Context, digest string) (*service.TemporaryKeyBinding, error) {
+	payload, err := c.rdb.Get(ctx, "apikey:temporary:"+digest).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return nil, service.ErrAPIKeyNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var binding service.TemporaryKeyBinding
+	if err = json.Unmarshal(payload, &binding); err != nil {
+		return nil, err
+	}
+	active, err := (&refreshTokenCache{rdb: c.rdb}).SessionActive(ctx, binding.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if !active {
+		return nil, service.ErrAPIKeyNotFound
+	}
+	return &binding, nil
+}
+
 func (c *apiKeyCache) GetCreateAttemptCount(ctx context.Context, userID int64) (int, error) {
 	key := apiKeyRateLimitKey(userID)
 	count, err := c.rdb.Get(ctx, key).Int()

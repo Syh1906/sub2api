@@ -58,6 +58,10 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			return
 		}
 
+		if service.IsTemporaryKey(apiKeyString) && !temporaryKeyRoute(c.Request) {
+			abortWithGoogleError(c, 403, "Temporary keys are limited to model discovery and text generation")
+			return
+		}
 		apiKey, err := apiKeyService.GetByKey(c.Request.Context(), apiKeyString)
 		if err != nil {
 			if errors.Is(err, service.ErrAPIKeyNotFound) {

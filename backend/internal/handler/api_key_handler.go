@@ -147,6 +147,37 @@ func (h *APIKeyHandler) List(c *gin.Context) {
 	response.Paginated(c, out, result.Total, page, pageSize)
 }
 
+// IssueTemporaryKey 只为当前登录会话签发本人 Key 的短期调用凭证。
+func (h *APIKeyHandler) IssueTemporaryKey(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid key ID")
+		return
+	}
+	rawVersion, _ := c.Get(middleware2.ContextKeySessionVersion)
+	version, ok := rawVersion.(int64)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	grant, err := h.apiKeyService.IssueTemporaryKey(c.Request.Context(), service.TemporaryKeyBinding{
+		UserID: subject.UserID, KeyID: id,
+		SessionID:      c.GetString(middleware2.ContextKeySessionID),
+		SessionVersion: version,
+	})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, grant)
+}
+
 // GetByID handles getting a single API key
 // GET /api/v1/api-keys/:id
 func (h *APIKeyHandler) GetByID(c *gin.Context) {

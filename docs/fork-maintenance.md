@@ -39,6 +39,16 @@
 
 ## 自有功能与修复
 
+### 临时调用凭证与接入协议（v0.2.22-fork.17）
+
+登录用户通过 `POST /api/v1/keys/:id/temporary` 为自己的有效 API Key 获取临时凭证。响应只包含 `credential` 和 `expires_at`。临时凭证最长有效 15 分钟，且不超过原 Key 的到期时间。原 Key 的完整值仍只在首次创建成功时返回。
+
+[签发服务](../backend/internal/service/temporary_key.go)用凭证摘要在 Redis 中关联用户、原 Key 和登录会话。[模型鉴权](../backend/internal/server/middleware/api_key_auth.go)及 [Gemini 鉴权](../backend/internal/server/middleware/api_key_auth_google.go)仅允许临时凭证用于模型发现和文字调用接口。每次鉴权都读取原 Key 的当前权限、分组和额度。退出签发会话、撤销全部会话、改密或更换登录邮箱后，客户端需重新获取凭证。临时请求耗尽额度时，[用量结算](../backend/internal/service/gateway_usage_billing.go)按原 Key 编号清除对应认证缓存。
+
+[模型广场](../backend/internal/handler/model_plaza_handler.go)提供分组的 Messages 开关和 Claude Code 使用限制，供客户端标注可用的接入协议。
+
+[凭证生命周期测试](../backend/internal/repository/temporary_key_test.go)覆盖用户归属、有效期、额度、停用、删除和会话撤销。[接口范围测试](../backend/internal/server/middleware/api_key_auth_test.go)覆盖两种鉴权入口对用量查询和媒体接口的限制。[缓存测试](../backend/internal/service/api_key_service_cache_test.go)检查原 Key 和临时凭证触发额度耗尽时清除同一条缓存。
+
 ### 网页会话、邮箱验证和 API Key 可见范围（v0.2.22-fork.16）
 
 - [登录服务](../backend/internal/service/auth_service.go)对每个设备使用独立的 Redis 会话。退出后，该会话的访问和续期凭据同时失效。旧版本签发的会话需要重新登录，独立 API Key 不受网页退出影响。

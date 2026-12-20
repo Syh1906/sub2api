@@ -21,6 +21,47 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestTemporaryKeyRouteScope(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := &config.Config{RunMode: config.RunModeSimple}
+	svc := service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg)
+	for _, route := range []struct {
+		method, path string
+		allowed      bool
+	}{
+		{"GET", "/v1/models", true},
+		{"GET", "/v1beta/models", true},
+		{"POST", "/v1/messages", true},
+		{"POST", "/v1/responses", true},
+		{"POST", "/v1/chat/completions", true},
+		{"POST", "/v1beta/models/example:streamGenerateContent", true},
+		{"GET", "/v1/usage", false},
+		{"POST", "/v1/images/generations", false},
+		{"GET", "/v1/images/tasks/42", false},
+		{"GET", "/api/v1/keys", false},
+		{"POST", "/v1beta/models/example:predict", false},
+		{"DELETE", "/v1/models/example", false},
+	} {
+		for _, mw := range []gin.HandlerFunc{
+			gin.HandlerFunc(NewAPIKeyAuthMiddleware(svc, nil, cfg, nil)),
+			APIKeyAuthWithSubscriptionGoogle(svc, nil, cfg),
+		} {
+			req := httptest.NewRequest(route.method, route.path, nil)
+			require.Equal(t, route.allowed, temporaryKeyRoute(req), route.path)
+			if route.allowed {
+				continue
+			}
+			req.Header.Set("Authorization", "Bearer sk-tmp."+strings.Repeat("a", 64))
+			router := gin.New()
+			router.Use(mw)
+			router.Handle(route.method, "/*path", func(c *gin.Context) { c.Status(http.StatusOK) })
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusForbidden, rec.Code, route.path)
+		}
+	}
+}
+
 func TestAPIKeyAuthRejectsOversizedCredentialsBeforeLookup(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	var calls atomic.Int32
