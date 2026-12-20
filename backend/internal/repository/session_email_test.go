@@ -17,7 +17,7 @@ func TestSessionExpiryAndLogoutAreFinal(t *testing.T) {
 	ctx := context.Background()
 	server := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
-	defer client.Close()
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
 	sessions := NewRefreshTokenCache(client)
 	require.NoError(t, sessions.StartSession(ctx, "device", time.Minute))
 	require.NoError(t, sessions.RenewSession(ctx, "device", 2*time.Minute))
@@ -36,7 +36,7 @@ func TestEmailConcurrentDeliveryAndConsumption(t *testing.T) {
 	ctx := context.Background()
 	server := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
-	defer client.Close()
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
 	cache := NewEmailCache(client)
 	const email = "user@example.com"
 	reserve := func() (bool, error) { return cache.ReserveDelivery(ctx, "signup", email, 5*time.Minute) }
