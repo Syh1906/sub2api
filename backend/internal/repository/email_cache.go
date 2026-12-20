@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -241,4 +242,37 @@ func (c *emailCache) GetNotifyCodeUserRate(ctx context.Context, userID int64) (i
 		return 0, err
 	}
 	return count, nil
+}
+
+func (c *emailCache) ReserveDelivery(ctx context.Context, purpose, email string, ttl time.Duration) (bool, error) {
+	return c.rdb.SetNX(ctx, "email_delivery:"+purpose+":"+strings.ToLower(strings.TrimSpace(email)), 1, ttl).Result()
+}
+
+// 比较与删除之间若已发出新验证码，保留新码。并发提交只有一个请求能成功。
+func (c *emailCache) ConsumeVerificationCode(ctx context.Context, scope, code string) (bool, error) {
+	key := verifyCodeKey(scope)
+	consumed := false
+	err := c.rdb.Watch(ctx, func(tx *redis.Tx) error {
+		raw, err := tx.Get(ctx, key).Bytes()
+		if err != nil {
+			return err
+		}
+		var data service.VerificationCodeData
+		if err := json.Unmarshal(raw, &data); err != nil {
+			return err
+		}
+		if data.Code != code || !data.ExpiresAt.IsZero() && !time.Now().Before(data.ExpiresAt) {
+			return nil
+		}
+		_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+			pipe.Del(ctx, key, key+attemptsKeySuffix)
+			return nil
+		})
+		consumed = err == nil
+		return err
+	}, key)
+	if errors.Is(err, redis.Nil) || errors.Is(err, redis.TxFailedErr) {
+		return false, nil
+	}
+	return consumed, err
 }

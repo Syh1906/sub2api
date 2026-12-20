@@ -803,7 +803,7 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 
 	// 验证所有权
 	if apiKey.UserID != userID {
-		return nil, ErrInsufficientPerms
+		return nil, ErrAPIKeyNotFound
 	}
 
 	// 验证 IP 白名单格式
@@ -954,7 +954,7 @@ func (s *APIKeyService) Delete(ctx context.Context, id int64, userID int64) erro
 
 	// 验证当前用户是否为该 API Key 的所有者
 	if ownerID != userID {
-		return ErrInsufficientPerms
+		return ErrAPIKeyNotFound
 	}
 
 	// 事务内:写审计 + 软删除(tombstone)。

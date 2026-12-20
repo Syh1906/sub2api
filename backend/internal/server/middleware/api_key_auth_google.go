@@ -2,7 +2,7 @@ package middleware
 
 import (
 	"errors"
-	"fmt"
+	"net"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -34,10 +34,10 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			abortWithGoogleError(c, 401, "Invalid API key")
 			return
 		}
-		if v := strings.TrimSpace(c.Query("api_key")); v != "" {
+		if apiKeyInQuery(c) {
 			recordInvalidAuthFailure(c, apiKeyService)
 			MarkIngressRejected(c, IngressRejectQueryAPIKeyDeprecated)
-			abortWithGoogleError(c, 400, "Query parameter api_key is deprecated. Use Authorization header or key instead.")
+			abortWithGoogleError(c, 400, "Use x-goog-api-key or Authorization header instead.")
 			return
 		}
 		apiKeyString := extractAPIKeyForGoogle(c)
@@ -82,10 +82,13 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 		// user/group/platform。
 		SetOpsFallbackAPIKey(c, apiKey)
 
-		// disabled / 未知状态 → 无条件拦截（expired 和 quota_exhausted 留给计费阶段，
-		// 与主中间件 api_key_auth.go 保持一致）。
+		// 凭据过期后不能继续代表用户，免费查询也需要有效身份。
+		if apiKey.Status == service.StatusAPIKeyExpired || apiKey.IsExpired() {
+			abortWithGoogleError(c, 403, "API key 已过期")
+			return
+		}
 		if !apiKey.IsActive() &&
-			apiKey.Status != service.StatusAPIKeyExpired &&
+
 			apiKey.Status != service.StatusAPIKeyQuotaExhausted {
 			MarkIngressRejected(c, IngressRejectAPIKeyDisabled)
 			abortWithGoogleError(c, 401, "API key is disabled")
@@ -96,13 +99,10 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 		if len(apiKey.IPWhitelist) > 0 || len(apiKey.IPBlacklist) > 0 {
 			clientIP := ip.GetSecurityClientIP(c, cfg.TrustForwardedIPForAPIKeyACL())
 			allowed, _ := ip.CheckIPRestrictionWithCompiledRules(clientIP, apiKey.CompiledIPWhitelist, apiKey.CompiledIPBlacklist)
-			if !allowed {
-				if clientIP == "" {
-					clientIP = "unknown"
-				}
+			if !allowed || net.ParseIP(clientIP) == nil {
 				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonIPRestriction)
 				MarkIngressRejected(c, IngressRejectIPRestricted)
-				abortWithGoogleError(c, 403, fmt.Sprintf("Access denied. Your IP is %s", clientIP))
+				abortWithGoogleError(c, 403, "Access denied")
 				return
 			}
 		}
@@ -148,22 +148,7 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			return
 		}
 
-		// Key 状态检查（状态字段可能因后台异步刷新而滞后，故显式拦截）。
-		switch apiKey.Status {
-		case service.StatusAPIKeyQuotaExhausted:
-			abortWithGoogleError(c, 429, "API key 额度已用完")
-			return
-		case service.StatusAPIKeyExpired:
-			abortWithGoogleError(c, 403, "API key 已过期")
-			return
-		}
-
-		// 运行时过期/配额检查（即使状态是 active，也要检查时间和用量，与主中间件一致）。
-		if apiKey.IsExpired() {
-			abortWithGoogleError(c, 403, "API key 已过期")
-			return
-		}
-		if apiKey.IsQuotaExhausted() {
+		if apiKey.Status == service.StatusAPIKeyQuotaExhausted || apiKey.IsQuotaExhausted() {
 			abortWithGoogleError(c, 429, "API key 额度已用完")
 			return
 		}
@@ -222,7 +207,7 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 }
 
 // extractAPIKeyForGoogle extracts API key for Google/Gemini endpoints.
-// Priority: x-goog-api-key > Authorization: Bearer > x-api-key > query key
+// Priority: x-goog-api-key > Authorization: Bearer > x-api-key
 // This allows OpenClaw and other clients using Bearer auth to work with Gemini endpoints.
 func extractAPIKeyForGoogle(c *gin.Context) string {
 	// 1) preferred: Gemini native header
@@ -241,23 +226,12 @@ func extractAPIKeyForGoogle(c *gin.Context) string {
 		}
 	}
 
-	// 3) x-api-key header (backward compatibility)
+	// 3) x-api-key header
 	if k := strings.TrimSpace(c.GetHeader("x-api-key")); k != "" {
 		return k
 	}
 
-	// 4) query parameter key (for specific paths)
-	if allowGoogleQueryKey(c.Request.URL.Path) {
-		if v := strings.TrimSpace(c.Query("key")); v != "" {
-			return v
-		}
-	}
-
 	return ""
-}
-
-func allowGoogleQueryKey(path string) bool {
-	return strings.HasPrefix(path, "/v1beta") || strings.HasPrefix(path, "/antigravity/v1beta")
 }
 
 func abortWithGoogleError(c *gin.Context, status int, message string) {

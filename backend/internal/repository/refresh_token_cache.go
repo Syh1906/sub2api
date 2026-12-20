@@ -53,6 +53,26 @@ func NewRefreshTokenCache(rdb *redis.Client) service.RefreshTokenCache {
 	return &refreshTokenCache{rdb: rdb}
 }
 
+func (c *refreshTokenCache) StartSession(ctx context.Context, id string, ttl time.Duration) error {
+	return c.rdb.Set(ctx, "auth_session:"+id, "1", ttl).Err()
+}
+
+func (c *refreshTokenCache) RenewSession(ctx context.Context, id string, ttl time.Duration) error {
+	active, err := c.rdb.Expire(ctx, "auth_session:"+id, ttl).Result()
+	if err != nil {
+		return err
+	}
+	if !active {
+		return service.ErrTokenRevoked
+	}
+	return nil
+}
+
+func (c *refreshTokenCache) SessionActive(ctx context.Context, id string) (bool, error) {
+	n, err := c.rdb.Exists(ctx, "auth_session:"+id).Result()
+	return n != 0, err
+}
+
 func (c *refreshTokenCache) StoreRefreshToken(ctx context.Context, tokenHash string, data *service.RefreshTokenData, ttl time.Duration) error {
 	key := refreshTokenKey(tokenHash)
 	val, err := json.Marshal(data)
@@ -126,7 +146,10 @@ func (c *refreshTokenCache) DeleteUserRefreshTokens(ctx context.Context, userID 
 }
 
 func (c *refreshTokenCache) DeleteTokenFamily(ctx context.Context, familyID string) error {
-	// Get all token hashes in this family
+	// 先撤销访问权，正在进行的续期只能延长仍然存在的会话。
+	if err := c.rdb.Del(ctx, "auth_session:"+familyID).Err(); err != nil {
+		return err
+	}
 	tokenHashes, err := c.GetFamilyTokenHashes(ctx, familyID)
 	if err != nil && err != redis.Nil {
 		return fmt.Errorf("get family token hashes: %w", err)

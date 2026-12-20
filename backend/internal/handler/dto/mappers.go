@@ -77,6 +77,14 @@ func UserFromServiceAdmin(u *service.User) *AdminUser {
 	}
 }
 
+// 仅在创建成功的首次响应中提供完整密钥。列表、嵌套对象和管理端只返回尾号。
+func maskedKey(value string) string {
+	if len(value) < 12 {
+		return "****"
+	}
+	return "****" + value[len(value)-4:]
+}
+
 func APIKeyFromService(k *service.APIKey) *APIKey {
 	if k == nil {
 		return nil
@@ -84,7 +92,7 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 	out := &APIKey{
 		ID:                 k.ID,
 		UserID:             k.UserID,
-		Key:                k.Key,
+		Key:                maskedKey(k.Key),
 		Name:               k.Name,
 		GroupID:            k.GroupID,
 		Status:             k.Status,

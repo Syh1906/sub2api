@@ -37,7 +37,13 @@ func (s *AuthService) BindEmailIdentity(
 	if strings.TrimSpace(password) == "" {
 		return nil, ErrPasswordRequired
 	}
-	if err := s.VerifyOAuthEmailCode(ctx, normalizedEmail, verifyCode); err != nil {
+	if s.emailService == nil {
+		return nil, ErrServiceUnavailable
+	}
+	if strings.TrimSpace(verifyCode) == "" {
+		return nil, ErrEmailVerifyRequired
+	}
+	if err := s.emailService.VerifyCode(ctx, bindEmailKey(userID, normalizedEmail), strings.TrimSpace(verifyCode)); err != nil {
 		return nil, err
 	}
 	if err := s.validateRegistrationEmailPolicy(ctx, normalizedEmail); err != nil {
@@ -92,6 +98,8 @@ func (s *AuthService) BindEmailIdentity(
 	return currentUser, nil
 }
 
+func bindEmailKey(id int64, email string) string { return fmt.Sprintf("bind:%d:%s", id, email) }
+
 // SendEmailIdentityBindCode sends a verification code for authenticated email binding flows.
 func (s *AuthService) SendEmailIdentityBindCode(ctx context.Context, userID int64, email string, locale ...string) error {
 	if s == nil {
@@ -119,7 +127,13 @@ func (s *AuthService) SendEmailIdentityBindCode(ctx context.Context, userID int6
 		return ErrServiceUnavailable
 	}
 
+	if err := s.emailService.reserveDelivery(ctx, "bind", normalizedEmail); err != nil {
+		return err
+	}
 	if err := s.ensureEmailIdentityAvailableForUser(ctx, currentUser, normalizedEmail); err != nil {
+		if errors.Is(err, ErrEmailExists) {
+			return nil
+		}
 		return err
 	}
 
@@ -127,7 +141,11 @@ func (s *AuthService) SendEmailIdentityBindCode(ctx context.Context, userID int6
 	if s.settingService != nil {
 		siteName = s.settingService.GetSiteName(ctx)
 	}
-	return s.emailService.SendVerifyCode(ctx, normalizedEmail, siteName, firstEmailLocale(locale))
+	key := bindEmailKey(userID, normalizedEmail)
+	if s.emailQueueService != nil {
+		return s.emailQueueService.enqueueCode(key, normalizedEmail, siteName, firstEmailLocale(locale))
+	}
+	return s.emailService.sendScopedCode(ctx, key, normalizedEmail, siteName, firstEmailLocale(locale))
 }
 
 // ensureEmailIdentityAvailableForUser 在发码 / 提交换绑前做快速查重。

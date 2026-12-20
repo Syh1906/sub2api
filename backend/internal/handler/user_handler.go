@@ -397,7 +397,7 @@ func (h *UserHandler) SendEmailBindingCode(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, gin.H{"message": "Verification code sent successfully"})
+	response.Success(c, gin.H{"message": "If eligible, you will receive a verification code shortly.", "countdown": 300})
 }
 
 // SendNotifyEmailCodeRequest represents the request to send notify email verification code

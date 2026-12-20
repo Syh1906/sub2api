@@ -135,6 +135,7 @@ export default {
     saving: 'Saving...',
     noKeysYet: 'No API keys yet',
     createFirstKey: 'Create your first API key to get started with the API.',
+    saveOnce: 'Copy and save the key now. Once closed, only the last four characters will be shown. Create a new key if you lose it.',
     keyCreatedSuccess: 'API key created successfully',
     keyUpdatedSuccess: 'API key updated successfully',
     keyDeletedSuccess: 'API key deleted successfully',

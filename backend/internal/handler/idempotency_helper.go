@@ -21,15 +21,21 @@ func executeUserIdempotentJSON(
 	ttl time.Duration,
 	execute func(context.Context) (any, error),
 ) {
+	data, ok := userIdempotentResult(c, scope, payload, ttl, execute)
+	if ok {
+		response.Success(c, data)
+	}
+}
+
+func userIdempotentResult(c *gin.Context, scope string, payload any, ttl time.Duration, execute func(context.Context) (any, error)) (any, bool) {
 	coordinator := service.DefaultIdempotencyCoordinator()
 	if coordinator == nil {
 		data, err := execute(c.Request.Context())
 		if err != nil {
 			response.ErrorFrom(c, err)
-			return
+			return nil, false
 		}
-		response.Success(c, data)
-		return
+		return data, true
 	}
 
 	actorScope := "user:0"
@@ -56,10 +62,10 @@ func executeUserIdempotentJSON(
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
 		response.ErrorFrom(c, err)
-		return
+		return nil, false
 	}
 	if result != nil && result.Replayed {
 		c.Header("X-Idempotency-Replayed", "true")
 	}
-	response.Success(c, result.Data)
+	return result.Data, true
 }

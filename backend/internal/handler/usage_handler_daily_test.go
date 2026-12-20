@@ -103,7 +103,11 @@ func TestGetMyAPIKeyDailyUsageRejectsCrossUserAccess(t *testing.T) {
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 
-	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	missing := httptest.NewRecorder()
+	router.ServeHTTP(missing, httptest.NewRequest(http.MethodGet, "/user/api-keys/8/usage/daily?days=30", nil))
+	require.Equal(t, rec.Code, missing.Code)
+	require.JSONEq(t, rec.Body.String(), missing.Body.String())
 	require.False(t, usageRepo.called)
 }
 

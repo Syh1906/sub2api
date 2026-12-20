@@ -1030,3 +1030,20 @@ func (s *emailCacheStub) IncrNotifyVerifyCodeAttempts(context.Context, string) (
 func (s *emailCacheStub) ConsumePasswordResetToken(context.Context, string, string) (bool, error) {
 	return false, nil
 }
+
+func (s *refreshTokenCacheStub) StartSession(context.Context, string, time.Duration) error {
+	return nil
+}
+func (s *refreshTokenCacheStub) RenewSession(context.Context, string, time.Duration) error {
+	return nil
+}
+func (s *refreshTokenCacheStub) SessionActive(context.Context, string) (bool, error) {
+	return true, nil
+}
+
+func (s *emailCacheStub) ReserveDelivery(context.Context, string, string, time.Duration) (bool, error) {
+	return true, nil
+}
+func (s *emailCacheStub) ConsumeVerificationCode(ctx context.Context, key, code string) (bool, error) {
+	return true, s.DeleteVerificationCode(ctx, key)
+}

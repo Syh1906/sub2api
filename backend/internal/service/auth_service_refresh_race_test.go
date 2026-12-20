@@ -102,3 +102,33 @@ func TestAuthServiceRefreshTokenPairConsumesTokenOnce(t *testing.T) {
 	require.Equal(t, 1, successes)
 	require.Equal(t, workers-1, invalid)
 }
+
+func TestLogoutRevokesOnlyOneSessionIncludingRenewals(t *testing.T) {
+	ctx := context.Background()
+	user := &service.User{ID: 41, Role: service.RoleUser, Status: service.StatusActive, TokenVersion: 1}
+	cache := newEmailBindRefreshTokenCacheStub()
+	cfg := &config.Config{JWT: config.JWTConfig{Secret: t.Name(), ExpireHour: 1, RefreshTokenExpireDays: 7}}
+	svc := service.NewAuthService(nil, newEmailBindUserRepoStub(user), nil, cache, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+	a, err := svc.GenerateTokenPair(ctx, user, "")
+	require.NoError(t, err)
+	b, err := svc.GenerateTokenPair(ctx, user, "")
+	require.NoError(t, err)
+	rotated, err := svc.RefreshTokenPair(ctx, a.RefreshToken)
+	require.NoError(t, err)
+	claims, err := svc.ValidateToken(rotated.AccessToken)
+	require.NoError(t, err)
+	require.NoError(t, svc.RevokeRefreshToken(ctx, rotated.RefreshToken))
+	for _, access := range []string{a.AccessToken, rotated.AccessToken} {
+		_, err = svc.ValidateToken(access)
+		require.ErrorIs(t, err, service.ErrTokenRevoked)
+	}
+	_, err = svc.RefreshTokenPair(ctx, rotated.RefreshToken)
+	require.Error(t, err)
+	// 已经开始的续期也不能重新建立刚退出的会话。
+	_, err = svc.GenerateTokenPair(ctx, user, claims.SessionID)
+	require.ErrorIs(t, err, service.ErrTokenRevoked)
+	_, err = svc.ValidateToken(b.AccessToken)
+	require.NoError(t, err)
+	_, err = svc.RefreshTokenPair(ctx, b.RefreshToken)
+	require.NoError(t, err)
+}

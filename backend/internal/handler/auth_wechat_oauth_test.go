@@ -1501,3 +1501,13 @@ func (s *wechatOAuthRefreshTokenCacheStub) GetFamilyTokenHashes(context.Context,
 func (s *wechatOAuthRefreshTokenCacheStub) IsTokenInFamily(context.Context, string, string) (bool, error) {
 	return false, nil
 }
+
+func (s *wechatOAuthRefreshTokenCacheStub) StartSession(context.Context, string, time.Duration) error {
+	return nil
+}
+func (s *wechatOAuthRefreshTokenCacheStub) RenewSession(context.Context, string, time.Duration) error {
+	return nil
+}
+func (s *wechatOAuthRefreshTokenCacheStub) SessionActive(context.Context, string) (bool, error) {
+	return true, nil
+}

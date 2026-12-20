@@ -6782,7 +6782,9 @@ watch(
     if (!["anthropic", "antigravity"].includes(newVal)) {
       createForm.fallback_group_id_on_invalid_request = null;
     }
-    if (!supportsMessagesDispatchPlatform(newVal)) {
+    if (newVal === "openai") {
+      createForm.allow_messages_dispatch = true;
+    } else {
       resetMessagesDispatchFormState(createForm);
     }
     if (!supportsLivePlatform(newVal)) {

@@ -28,6 +28,11 @@ type RefreshTokenData struct {
 //   - user_refresh_tokens:{user_id}  -> Set<token_hash>
 //   - token_family:{family_id}       -> Set<token_hash>
 type RefreshTokenCache interface {
+	// 只有登录可以新建会话。续期遇到已撤销或过期的会话时返回 ErrTokenRevoked。
+	StartSession(ctx context.Context, id string, ttl time.Duration) error
+	RenewSession(ctx context.Context, id string, ttl time.Duration) error
+	SessionActive(ctx context.Context, id string) (bool, error)
+
 	// StoreRefreshToken 存储Refresh Token
 	// tokenHash: Token的SHA256哈希值（不存储原始Token）
 	// data: Token关联的数据

@@ -238,7 +238,7 @@ func TestAuthServiceBindEmailIdentity_RejectsAliasOfExistingEmailOnAnotherUser(t
 	createEmailBindTestUser(t, client, "zck.ioio123@gmail.com", "inbox-owner", "hash")
 
 	err := svc.SendEmailIdentityBindCode(ctx, sourceUser.ID, "zckioio123+new@gmail.com")
-	require.ErrorIs(t, err, service.ErrEmailExists)
+	require.NoError(t, err)
 	require.Empty(t, cache.setEmails)
 
 	updatedUser, err := svc.BindEmailIdentity(
@@ -1198,4 +1198,28 @@ func (s *emailBindCacheStub) IncrNotifyVerifyCodeAttempts(context.Context, strin
 
 func (s *emailBindCacheStub) ConsumePasswordResetToken(context.Context, string, string) (bool, error) {
 	return false, nil
+}
+
+func (s *emailBindRefreshTokenCacheStub) StartSession(ctx context.Context, id string, ttl time.Duration) error {
+	return s.AddToFamilyTokenSet(ctx, id, "active", ttl)
+}
+func (s *emailBindRefreshTokenCacheStub) RenewSession(ctx context.Context, id string, ttl time.Duration) error {
+	ok, err := s.SessionActive(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return service.ErrTokenRevoked
+	}
+	return nil
+}
+func (s *emailBindRefreshTokenCacheStub) SessionActive(ctx context.Context, id string) (bool, error) {
+	return s.IsTokenInFamily(ctx, id, "active")
+}
+
+func (s *emailBindCacheStub) ReserveDelivery(context.Context, string, string, time.Duration) (bool, error) {
+	return true, nil
+}
+func (s *emailBindCacheStub) ConsumeVerificationCode(ctx context.Context, key, code string) (bool, error) {
+	return true, s.DeleteVerificationCode(ctx, key)
 }

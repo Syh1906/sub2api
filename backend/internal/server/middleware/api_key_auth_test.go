@@ -985,7 +985,7 @@ func TestAPIKeyAuthIPRestrictionUsesTrustedPathWhenSwitchDisabled(t *testing.T) 
 	router.ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusForbidden, w.Code)
-	requireAPIKeyAuthError(t, w, "ACCESS_DENIED", "Access denied. Your IP is 9.9.9.9")
+	requireAPIKeyAuthError(t, w, "ACCESS_DENIED", "Access denied")
 	require.True(t, markedBusinessLimited)
 	require.Equal(t, service.OpsClientBusinessLimitedReasonIPRestriction, businessLimitedReason)
 }
@@ -1035,7 +1035,7 @@ func TestAPIKeyAuthIPRestrictionIncludesClientIPForBlacklistDenial(t *testing.T)
 	router.ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusForbidden, w.Code)
-	requireAPIKeyAuthError(t, w, "ACCESS_DENIED", "Access denied. Your IP is 9.9.9.9")
+	requireAPIKeyAuthError(t, w, "ACCESS_DENIED", "Access denied")
 }
 
 func TestAPIKeyAuthIPRestrictionUsesConfiguredTrustedProxy(t *testing.T) {
@@ -1138,7 +1138,7 @@ func TestAPIKeyAuthIPRestrictionUsesForwardedClientIPInDenialWhenTrusted(t *test
 	router.ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusForbidden, w.Code)
-	requireAPIKeyAuthError(t, w, "ACCESS_DENIED", "Access denied. Your IP is 1.2.3.4")
+	requireAPIKeyAuthError(t, w, "ACCESS_DENIED", "Access denied")
 }
 
 func TestAPIKeyAuthTouchesLastUsedOnSuccess(t *testing.T) {
@@ -1299,7 +1299,7 @@ func TestAPIKeyAuthBillingInfoSkipsBillingAndSideEffects(t *testing.T) {
 		Balance:     0,
 		Concurrency: 3,
 	}
-	expiredAt := time.Now().Add(-time.Hour)
+
 	apiKey := &service.APIKey{
 		ID:        100,
 		UserID:    user.ID,
@@ -1310,7 +1310,6 @@ func TestAPIKeyAuthBillingInfoSkipsBillingAndSideEffects(t *testing.T) {
 		Group:     group,
 		Quota:     1,
 		QuotaUsed: 1,
-		ExpiresAt: &expiredAt,
 	}
 
 	touchCalls := 0
@@ -1573,6 +1572,7 @@ func newAuthTestRouter(apiKeyService *service.APIKeyService, subscriptionService
 	router.POST("/v1/responses", ok)
 	router.POST("/v1/messages", ok)
 	router.GET("/v1/usage", ok)
+	router.GET("/v1/images/tasks/:id", ok)
 	router.GET("/v1/sub2api/billing", ok)
 	return router
 }
@@ -1890,5 +1890,28 @@ func TestPaidVideoReadWithExhaustedKey(t *testing.T) {
 			router.ServeHTTP(w, req)
 			require.Equal(t, tc.want, w.Code, w.Body.String())
 		})
+	}
+}
+
+func TestExpiredCredentialsRejectPrivateReads(t *testing.T) {
+	for _, mode := range []string{config.RunModeSimple, config.RunModeStandard} {
+		for _, status := range []string{service.StatusActive, service.StatusAPIKeyExpired} {
+			cfg := &config.Config{RunMode: mode}
+			expired := time.Now().Add(-time.Minute)
+			key := &service.APIKey{ID: 101, UserID: 7, User: &service.User{ID: 7, Status: service.StatusActive}, Key: t.Name(), Status: status}
+			if status == service.StatusActive {
+				key.ExpiresAt = &expired
+			}
+			repo := &stubApiKeyRepo{getByKey: func(context.Context, string) (*service.APIKey, error) { copy := *key; return &copy, nil }}
+			router := newAuthTestRouter(service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, cfg), nil, cfg)
+			for _, path := range []string{"/v1/usage", "/v1/sub2api/billing", "/v1/images/tasks/1"} {
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req.Header.Set("x-api-key", key.Key)
+				router.ServeHTTP(rec, req)
+				require.Equal(t, http.StatusForbidden, rec.Code, mode+" "+status+" "+path)
+				requireAPIKeyAuthError(t, rec, "API_KEY_EXPIRED", "API key 已过期")
+			}
+		}
 	}
 }

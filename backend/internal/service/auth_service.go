@@ -212,7 +212,7 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 			return "", nil, ErrEmailVerifyRequired
 		}
 		// 验证邮箱验证码
-		if err := s.emailService.VerifyCode(ctx, email, verifyCode); err != nil {
+		if err := s.emailService.VerifyCode(ctx, signupEmailKey(email), verifyCode); err != nil {
 			return "", nil, fmt.Errorf("verify code: %w", err)
 		}
 	}
@@ -314,41 +314,42 @@ type SendVerifyCodeResult struct {
 	Countdown int `json:"countdown"` // 倒计时秒数
 }
 
-// SendVerifyCode 发送邮箱验证码（同步方式）
+func signupEmailKey(email string) string {
+	return "signup:" + strings.ToLower(strings.TrimSpace(email))
+}
+
 func (s *AuthService) SendVerifyCode(ctx context.Context, email string, locale ...string) error {
-	// 检查是否开放注册（默认关闭）
+	return s.requestSignupCode(ctx, email, firstEmailLocale(locale), false)
+}
+
+func (s *AuthService) requestSignupCode(ctx context.Context, email, locale string, async bool) error {
 	if s.settingService == nil || !s.settingService.IsRegistrationEnabled(ctx) {
 		return ErrRegDisabled
 	}
-
 	if isReservedEmail(email) {
 		return ErrEmailReserved
-	}
-	// 检查邮箱是否已存在（含 +别名 / Gmail 点号变体归一化，防止单个收件箱批量派生注册）
-	existsEmail, err := s.existsByEmailOrAlias(ctx, email)
-	if err != nil {
-		logger.LegacyPrintf("service.auth", "[Auth] Database error checking email exists: %v", err)
-		return ErrServiceUnavailable
-	}
-	if existsEmail {
-		return ErrEmailExists
 	}
 	if err := s.validateRegistrationEmailQuota(ctx, email); err != nil {
 		return err
 	}
-
-	// 发送验证码
-	if s.emailService == nil {
-		return errors.New("email service not configured")
+	if err := s.emailService.reserveDelivery(ctx, "signup", email); err != nil {
+		return err
 	}
-
-	// 获取网站名称
-	siteName := "Sub2API"
-	if s.settingService != nil {
-		siteName = s.settingService.GetSiteName(ctx)
+	exists, err := s.existsByEmailOrAlias(ctx, email)
+	if err != nil {
+		return ErrServiceUnavailable
 	}
-
-	return s.emailService.SendVerifyCode(ctx, email, siteName, firstEmailLocale(locale))
+	if exists {
+		return nil
+	}
+	site := s.settingService.GetSiteName(ctx)
+	if !async {
+		return s.emailService.sendScopedCode(ctx, signupEmailKey(email), email, site, locale)
+	}
+	if s.emailQueueService == nil {
+		return ErrServiceUnavailable
+	}
+	return s.emailQueueService.enqueueCode(signupEmailKey(email), email, site, locale)
 }
 
 func (s *AuthService) RememberLoginLocale(ctx context.Context, user *User, language string) {
@@ -357,56 +358,11 @@ func (s *AuthService) RememberLoginLocale(ctx context.Context, user *User, langu
 	}
 }
 
-// SendVerifyCodeAsync 异步发送邮箱验证码并返回倒计时
 func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, locale ...string) (*SendVerifyCodeResult, error) {
-	logger.LegacyPrintf("service.auth", "[Auth] SendVerifyCodeAsync called for email: %s", email)
-
-	// 检查是否开放注册（默认关闭）
-	if s.settingService == nil || !s.settingService.IsRegistrationEnabled(ctx) {
-		logger.LegacyPrintf("service.auth", "%s", "[Auth] Registration is disabled")
-		return nil, ErrRegDisabled
-	}
-
-	if isReservedEmail(email) {
-		return nil, ErrEmailReserved
-	}
-	// 检查邮箱是否已存在（含 +别名 / Gmail 点号变体归一化；在发信前拦截，避免批量脚本消耗发信配额）
-	existsEmail, err := s.existsByEmailOrAlias(ctx, email)
-	if err != nil {
-		logger.LegacyPrintf("service.auth", "[Auth] Database error checking email exists: %v", err)
-		return nil, ErrServiceUnavailable
-	}
-	if existsEmail {
-		logger.LegacyPrintf("service.auth", "[Auth] Email already exists: %s", email)
-		return nil, ErrEmailExists
-	}
-	if err := s.validateRegistrationEmailQuota(ctx, email); err != nil {
+	if err := s.requestSignupCode(ctx, email, firstEmailLocale(locale), true); err != nil {
 		return nil, err
 	}
-
-	// 检查邮件队列服务是否配置
-	if s.emailQueueService == nil {
-		logger.LegacyPrintf("service.auth", "%s", "[Auth] Email queue service not configured")
-		return nil, errors.New("email queue service not configured")
-	}
-
-	// 获取网站名称
-	siteName := "Sub2API"
-	if s.settingService != nil {
-		siteName = s.settingService.GetSiteName(ctx)
-	}
-
-	// 异步发送
-	logger.LegacyPrintf("service.auth", "[Auth] Enqueueing verify code for: %s", email)
-	if err := s.emailQueueService.EnqueueVerifyCode(email, siteName, firstEmailLocale(locale)); err != nil {
-		logger.LegacyPrintf("service.auth", "[Auth] Failed to enqueue: %v", err)
-		return nil, fmt.Errorf("enqueue verify code: %w", err)
-	}
-
-	logger.LegacyPrintf("service.auth", "[Auth] Verify code enqueued successfully for: %s", email)
-	return &SendVerifyCodeResult{
-		Countdown: 60, // 60秒倒计时
-	}, nil
+	return &SendVerifyCodeResult{Countdown: int(verifyCodeCooldown / time.Second)}, nil
 }
 
 // VerifyCaptchaForRegister 在注册场景下验证当前启用的验证码。
@@ -1380,6 +1336,30 @@ func buildEmailSuffixNotAllowedError(whitelist []string) error {
 
 // ValidateToken 验证JWT token并返回用户声明
 func (s *AuthService) ValidateToken(tokenString string) (*JWTClaims, error) {
+	return s.ValidateSessionToken(context.Background(), tokenString)
+}
+
+func (s *AuthService) ValidateSessionToken(ctx context.Context, tokenString string) (*JWTClaims, error) {
+	claims, err := s.parseToken(tokenString)
+	if err != nil && !errors.Is(err, ErrTokenExpired) {
+		return nil, err
+	}
+	if claims == nil || claims.SessionID == "" {
+		return nil, ErrInvalidToken
+	}
+	if s.refreshTokenCache != nil {
+		active, lookupErr := s.refreshTokenCache.SessionActive(ctx, claims.SessionID)
+		if lookupErr != nil {
+			return nil, ErrServiceUnavailable
+		}
+		if !active {
+			return nil, ErrTokenRevoked
+		}
+	}
+	return claims, err
+}
+
+func (s *AuthService) parseToken(tokenString string) (*JWTClaims, error) {
 	// 先做长度校验，尽早拒绝异常超长 token，降低 DoS 风险。
 	if len(tokenString) > maxTokenLength {
 		return nil, ErrTokenTooLarge
@@ -1402,7 +1382,7 @@ func (s *AuthService) ValidateToken(tokenString string) (*JWTClaims, error) {
 	})
 
 	if err != nil {
-		if errors.Is(err, jwt.ErrTokenExpired) {
+		if errors.Is(err, jwt.ErrTokenExpired) && token != nil && !errors.Is(err, jwt.ErrTokenSignatureInvalid) {
 			// token 过期但仍返回 claims（用于 RefreshToken 等场景）
 			// jwt-go 在解析时即使遇到过期错误，token.Claims 仍会被填充
 			if claims, ok := token.Claims.(*JWTClaims); ok {
@@ -1446,6 +1426,11 @@ func (s *AuthService) GenerateToken(ctx context.Context, user *User) (string, er
 	sessionID, err := randomHexString(8)
 	if err != nil {
 		return "", fmt.Errorf("generate session id: %w", err)
+	}
+	if s.refreshTokenCache != nil {
+		if err := s.refreshTokenCache.StartSession(ctx, sessionID, time.Duration(s.GetAccessTokenExpiresIn())*time.Second); err != nil {
+			return "", ErrServiceUnavailable
+		}
 	}
 	return s.generateAccessToken(user, sessionID, sessionBindingHashFromContext(ctx))
 }
@@ -1511,7 +1496,7 @@ func (s *AuthService) CheckPassword(password, hashedPassword string) bool {
 // RefreshToken 刷新token
 func (s *AuthService) RefreshToken(ctx context.Context, oldTokenString string) (string, error) {
 	// 验证旧token（即使过期也允许，用于刷新）
-	claims, err := s.ValidateToken(oldTokenString)
+	claims, err := s.ValidateSessionToken(ctx, oldTokenString)
 	if err != nil && !errors.Is(err, ErrTokenExpired) {
 		return "", err
 	}
@@ -1546,7 +1531,7 @@ func (s *AuthService) RefreshToken(ctx context.Context, oldTokenString string) (
 	}
 
 	// 生成新token
-	return s.GenerateToken(ctx, user)
+	return s.generateAccessToken(user, claims.SessionID, sessionBindingHashFromContext(ctx))
 }
 
 // IsPasswordResetEnabled 检查是否启用密码重置功能
@@ -1562,85 +1547,49 @@ func (s *AuthService) IsPasswordResetEnabled(ctx context.Context) bool {
 	return s.settingService.IsPasswordResetEnabled(ctx)
 }
 
-// preparePasswordReset validates the password reset request and returns necessary data
-// Returns (siteName, resetURL, shouldProceed)
-// shouldProceed is false when we should silently return success (to prevent enumeration)
-func (s *AuthService) preparePasswordReset(ctx context.Context, email, frontendBaseURL string) (string, string, bool) {
-	// Check if user exists (but don't reveal this to the caller)
+// 邮箱换绑或密码变更后，旧链接不能用于当前账户。
+func resetEmailKey(user *User) string {
+	return fmt.Sprintf("reset:%d:%d:%s", user.ID, resolvedTokenVersion(user), strings.ToLower(user.Email))
+}
+
+func (s *AuthService) RequestPasswordReset(ctx context.Context, email, base string, locale ...string) error {
+	return s.requestReset(ctx, email, base, firstEmailLocale(locale), false)
+}
+
+func (s *AuthService) RequestPasswordResetAsync(ctx context.Context, email, base string, locale ...string) error {
+	return s.requestReset(ctx, email, base, firstEmailLocale(locale), true)
+}
+
+func (s *AuthService) requestReset(ctx context.Context, email, base, locale string, async bool) error {
+	if !s.IsPasswordResetEnabled(ctx) {
+		return infraerrors.Forbidden("PASSWORD_RESET_DISABLED", "password reset is not enabled")
+	}
+	if async && s.emailQueueService == nil {
+		return ErrServiceUnavailable
+	}
+	if err := s.emailService.reserveDelivery(ctx, "reset", email); err != nil {
+		return err
+	}
 	user, err := s.userRepo.GetByEmail(ctx, email)
+	if errors.Is(err, ErrUserNotFound) {
+		return nil
+	}
 	if err != nil {
-		if errors.Is(err, ErrUserNotFound) {
-			// Security: Log but don't reveal that user doesn't exist
-			logger.LegacyPrintf("service.auth", "[Auth] Password reset requested for non-existent email: %s", email)
-			return "", "", false
-		}
-		logger.LegacyPrintf("service.auth", "[Auth] Database error checking email for password reset: %v", err)
-		return "", "", false
+		return ErrServiceUnavailable
 	}
-
-	// Check if user is active
 	if !user.IsActive() {
-		logger.LegacyPrintf("service.auth", "[Auth] Password reset requested for inactive user: %s", email)
-		return "", "", false
+		return nil
 	}
-
-	// Get site name
-	siteName := "Sub2API"
-	if s.settingService != nil {
-		siteName = s.settingService.GetSiteName(ctx)
+	site := s.settingService.GetSiteName(ctx)
+	url := strings.TrimSuffix(base, "/") + "/reset-password"
+	if async {
+		err = s.emailQueueService.enqueueReset(resetEmailKey(user), email, site, url, locale)
+	} else {
+		err = s.emailService.sendScopedReset(ctx, resetEmailKey(user), email, site, url, locale)
 	}
-
-	// Build reset URL base
-	resetURL := fmt.Sprintf("%s/reset-password", strings.TrimSuffix(frontendBaseURL, "/"))
-
-	return siteName, resetURL, true
-}
-
-// RequestPasswordReset 请求密码重置（同步发送）
-// Security: Returns the same response regardless of whether the email exists (prevent user enumeration)
-func (s *AuthService) RequestPasswordReset(ctx context.Context, email, frontendBaseURL string, locale ...string) error {
-	if !s.IsPasswordResetEnabled(ctx) {
-		return infraerrors.Forbidden("PASSWORD_RESET_DISABLED", "password reset is not enabled")
+	if err != nil {
+		logger.LegacyPrintf("service.auth", "[Auth] Password reset delivery failed: %v", err)
 	}
-	if s.emailService == nil {
-		return ErrServiceUnavailable
-	}
-
-	siteName, resetURL, shouldProceed := s.preparePasswordReset(ctx, email, frontendBaseURL)
-	if !shouldProceed {
-		return nil // Silent success to prevent enumeration
-	}
-
-	if err := s.emailService.SendPasswordResetEmail(ctx, email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
-		logger.LegacyPrintf("service.auth", "[Auth] Failed to send password reset email to %s: %v", email, err)
-		return nil // Silent success to prevent enumeration
-	}
-
-	logger.LegacyPrintf("service.auth", "[Auth] Password reset email sent to: %s", email)
-	return nil
-}
-
-// RequestPasswordResetAsync 异步请求密码重置（队列发送）
-// Security: Returns the same response regardless of whether the email exists (prevent user enumeration)
-func (s *AuthService) RequestPasswordResetAsync(ctx context.Context, email, frontendBaseURL string, locale ...string) error {
-	if !s.IsPasswordResetEnabled(ctx) {
-		return infraerrors.Forbidden("PASSWORD_RESET_DISABLED", "password reset is not enabled")
-	}
-	if s.emailQueueService == nil {
-		return ErrServiceUnavailable
-	}
-
-	siteName, resetURL, shouldProceed := s.preparePasswordReset(ctx, email, frontendBaseURL)
-	if !shouldProceed {
-		return nil // Silent success to prevent enumeration
-	}
-
-	if err := s.emailQueueService.EnqueuePasswordReset(email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
-		logger.LegacyPrintf("service.auth", "[Auth] Failed to enqueue password reset email for %s: %v", email, err)
-		return nil // Silent success to prevent enumeration
-	}
-
-	logger.LegacyPrintf("service.auth", "[Auth] Password reset email enqueued for: %s", email)
 	return nil
 }
 
@@ -1656,11 +1605,6 @@ func (s *AuthService) ResetPassword(ctx context.Context, email, token, newPasswo
 		return ErrServiceUnavailable
 	}
 
-	// Verify and consume the reset token (one-time use)
-	if err := s.emailService.ConsumePasswordResetToken(ctx, email, token); err != nil {
-		return err
-	}
-
 	// Get user
 	user, err := s.userRepo.GetByEmail(ctx, email)
 	if err != nil {
@@ -1671,6 +1615,9 @@ func (s *AuthService) ResetPassword(ctx context.Context, email, token, newPasswo
 		return ErrServiceUnavailable
 	}
 
+	if err := s.emailService.ConsumePasswordResetToken(ctx, resetEmailKey(user), token); err != nil {
+		return err
+	}
 	// Check if user is active
 	if !user.IsActive() {
 		return ErrUserNotActive
@@ -1722,6 +1669,7 @@ func (s *AuthService) GenerateTokenPair(ctx context.Context, user *User, familyI
 		return nil, errors.New("refresh token cache not configured")
 	}
 
+	newSession := familyID == ""
 	// 提前确定家族ID：作为 access token 的会话ID（sid），保证同一会话的
 	// access/refresh token 可以互相关联（单会话撤销、step-up 授权绑定）。
 	if familyID == "" {
@@ -1738,7 +1686,18 @@ func (s *AuthService) GenerateTokenPair(ctx context.Context, user *User, familyI
 		return nil, fmt.Errorf("generate access token: %w", err)
 	}
 
-	// 生成Refresh Token
+	ttl := time.Duration(s.cfg.JWT.RefreshTokenExpireDays) * 24 * time.Hour
+	if accessTTL := time.Duration(s.GetAccessTokenExpiresIn()) * time.Second; accessTTL > ttl {
+		ttl = accessTTL
+	}
+	if newSession {
+		err = s.refreshTokenCache.StartSession(ctx, familyID, ttl)
+	} else {
+		err = s.refreshTokenCache.RenewSession(ctx, familyID, ttl)
+	}
+	if err != nil {
+		return nil, err
+	}
 	refreshToken, err := s.generateRefreshToken(ctx, user, familyID)
 	if err != nil {
 		return nil, fmt.Errorf("generate refresh token: %w", err)
@@ -1798,7 +1757,7 @@ func (s *AuthService) generateRefreshToken(ctx context.Context, user *User, fami
 	// 添加到家族Token集合
 	if err := s.refreshTokenCache.AddToFamilyTokenSet(ctx, familyID, tokenHash, ttl); err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to add token to family set: %v", err)
-		// 不影响主流程
+		return "", err
 	}
 
 	return rawToken, nil
@@ -1831,6 +1790,9 @@ func (s *AuthService) RefreshTokenPair(ctx context.Context, refreshToken string)
 		return nil, ErrServiceUnavailable
 	}
 
+	if data.FamilyID == "" {
+		return nil, ErrRefreshTokenInvalid
+	}
 	// 检查Token是否过期
 	if time.Now().After(data.ExpiresAt) {
 		// 删除过期Token
@@ -1896,17 +1858,39 @@ func (s *AuthService) RefreshTokenPair(ctx context.Context, refreshToken string)
 	}, nil
 }
 
-// RevokeRefreshToken 撤销单个Refresh Token
+// RevokeRefreshToken 通过续期凭据撤销该设备的整个会话。
 func (s *AuthService) RevokeRefreshToken(ctx context.Context, refreshToken string) error {
 	if s.refreshTokenCache == nil {
-		return nil // No-op if cache not configured
+		return ErrServiceUnavailable
 	}
 	if !strings.HasPrefix(refreshToken, refreshTokenPrefix) {
 		return ErrRefreshTokenInvalid
 	}
+	data, err := s.refreshTokenCache.GetRefreshToken(ctx, hashToken(refreshToken))
+	if errors.Is(err, ErrRefreshTokenNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return s.RevokeSessionFamily(ctx, data.FamilyID)
+}
 
-	tokenHash := hashToken(refreshToken)
-	return s.refreshTokenCache.DeleteRefreshToken(ctx, tokenHash)
+// Logout 允许在访问凭据已过期或续期请求尚未返回时退出。
+func (s *AuthService) Logout(ctx context.Context, access, refresh string) error {
+	if access != "" {
+		claims, err := s.parseToken(access)
+		if claims != nil && (err == nil || errors.Is(err, ErrTokenExpired)) && claims.SessionID != "" {
+			return s.RevokeSessionFamily(ctx, claims.SessionID)
+		}
+		if refresh == "" {
+			return ErrInvalidToken
+		}
+	}
+	if refresh != "" {
+		return s.RevokeRefreshToken(ctx, refresh)
+	}
+	return nil
 }
 
 // RevokeSessionFamily 撤销单个会话家族（该会话的所有 refresh token）。

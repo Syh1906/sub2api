@@ -35,6 +35,10 @@ var (
 
 // EmailCache defines cache operations for email service
 type EmailCache interface {
+	// 预留重发间隔，多个进程共用同一邮箱和用途的发送记录。
+	ReserveDelivery(ctx context.Context, purpose, email string, ttl time.Duration) (bool, error)
+	ConsumeVerificationCode(ctx context.Context, key, code string) (bool, error)
+
 	GetVerificationCode(ctx context.Context, email string) (*VerificationCodeData, error)
 	SetVerificationCode(ctx context.Context, email string, data *VerificationCodeData, ttl time.Duration) error
 	DeleteVerificationCode(ctx context.Context, email string) error
@@ -83,14 +87,14 @@ type PasswordResetTokenData struct {
 
 const (
 	verifyCodeTTL         = 15 * time.Minute
-	verifyCodeCooldown    = 1 * time.Minute
+	verifyCodeCooldown    = 5 * time.Minute
 	maxVerifyCodeAttempts = 5
 
 	// Password reset token settings
 	passwordResetTokenTTL = 30 * time.Minute
 
 	// Password reset email cooldown (prevent email bombing)
-	passwordResetEmailCooldown = 30 * time.Second
+	passwordResetEmailCooldown = verifyCodeCooldown
 )
 
 // SMTPConfig SMTP配置
@@ -326,8 +330,25 @@ func (s *EmailService) GenerateVerifyCode() (string, error) {
 
 // SendVerifyCode 发送验证码邮件
 func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName string, locale ...string) error {
-	// 检查是否在冷却期内
-	existing, err := s.cache.GetVerificationCode(ctx, email)
+	return s.sendScopedCode(ctx, email, email, siteName, firstEmailLocale(locale))
+}
+
+func (s *EmailService) reserveDelivery(ctx context.Context, purpose, email string) error {
+	if s == nil || s.cache == nil {
+		return ErrServiceUnavailable
+	}
+	ok, err := s.cache.ReserveDelivery(ctx, purpose, NormalizeEmailForAliasDedup(email), verifyCodeCooldown)
+	if err != nil {
+		return ErrServiceUnavailable
+	}
+	if !ok {
+		return ErrVerifyCodeTooFrequent
+	}
+	return nil
+}
+
+func (s *EmailService) sendScopedCode(ctx context.Context, key, email, siteName, locale string) error {
+	existing, err := s.cache.GetVerificationCode(ctx, key)
 	if err == nil && existing != nil {
 		if time.Since(existing.CreatedAt) < verifyCodeCooldown {
 			return ErrVerifyCodeTooFrequent
@@ -347,14 +368,14 @@ func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName strin
 		CreatedAt: time.Now(),
 		ExpiresAt: time.Now().Add(verifyCodeTTL),
 	}
-	if err := s.cache.SetVerificationCode(ctx, email, data, verifyCodeTTL); err != nil {
+	if err := s.cache.SetVerificationCode(ctx, key, data, verifyCodeTTL); err != nil {
 		return fmt.Errorf("save verify code: %w", err)
 	}
 
 	if s.notificationEmailService != nil {
 		err := s.notificationEmailService.Send(ctx, NotificationEmailSendInput{
 			Event:          NotificationEmailEventAuthVerifyCode,
-			Locale:         firstEmailLocale(locale),
+			Locale:         locale,
 			RecipientEmail: email,
 			RecipientName:  emailRecipientName(email),
 			Variables: map[string]string{
@@ -385,13 +406,18 @@ func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName strin
 
 // VerifyCode 验证验证码
 func (s *EmailService) VerifyCode(ctx context.Context, email, code string) error {
-	return verifyCodeWithAttempts(ctx, email, code,
-		s.cache.GetVerificationCode, s.cache.IncrVerificationCodeAttempts,
-		func() {
-			if err := s.cache.DeleteVerificationCode(ctx, email); err != nil {
-				slog.Error("failed to delete verification code after success", "email", email, "error", err)
-			}
-		})
+	err := verifyCodeWithAttempts(ctx, email, code, s.cache.GetVerificationCode, s.cache.IncrVerificationCodeAttempts)
+	if err != nil {
+		return err
+	}
+	consumed, err := s.cache.ConsumeVerificationCode(ctx, email, code)
+	if err != nil {
+		return ErrServiceUnavailable
+	}
+	if !consumed {
+		return ErrInvalidVerifyCode
+	}
+	return nil
 }
 
 // verifyCodeWithAttempts checks a verification code while enforcing the attempt cap
@@ -401,7 +427,6 @@ func verifyCodeWithAttempts(
 	ctx context.Context, email, code string,
 	get func(context.Context, string) (*VerificationCodeData, error),
 	incr func(context.Context, string) (int, error),
-	onSuccess func(),
 ) error {
 	data, err := get(ctx, email)
 	if err != nil || data == nil {
@@ -426,9 +451,6 @@ func verifyCodeWithAttempts(
 		return ErrInvalidVerifyCode
 	}
 
-	if onSuccess != nil {
-		onSuccess()
-	}
 	return nil
 }
 
@@ -503,6 +525,10 @@ func (s *EmailService) GeneratePasswordResetToken() (string, error) {
 
 // SendPasswordResetEmail sends a password reset email with a reset link
 func (s *EmailService) SendPasswordResetEmail(ctx context.Context, email, siteName, resetURL string, locale ...string) error {
+	return s.sendScopedReset(ctx, email, email, siteName, resetURL, firstEmailLocale(locale))
+}
+
+func (s *EmailService) sendScopedReset(ctx context.Context, key, email, siteName, resetURL, locale string) error {
 	// Only the SHA-256 hash of the token is stored, so an existing token cannot be
 	// re-sent; always issue a fresh token (the email cooldown bounds resend frequency).
 	token, err := s.GeneratePasswordResetToken()
@@ -513,7 +539,7 @@ func (s *EmailService) SendPasswordResetEmail(ctx context.Context, email, siteNa
 		Token:     hashPasswordResetToken(token),
 		CreatedAt: time.Now(),
 	}
-	if err := s.cache.SetPasswordResetToken(ctx, email, data, passwordResetTokenTTL); err != nil {
+	if err := s.cache.SetPasswordResetToken(ctx, key, data, passwordResetTokenTTL); err != nil {
 		return fmt.Errorf("save reset token: %w", err)
 	}
 
@@ -523,7 +549,7 @@ func (s *EmailService) SendPasswordResetEmail(ctx context.Context, email, siteNa
 	if s.notificationEmailService != nil {
 		err := s.notificationEmailService.Send(ctx, NotificationEmailSendInput{
 			Event:          NotificationEmailEventAuthPasswordReset,
-			Locale:         firstEmailLocale(locale),
+			Locale:         locale,
 			RecipientEmail: email,
 			RecipientName:  emailRecipientName(email),
 			Variables: map[string]string{

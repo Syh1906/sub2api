@@ -231,7 +231,7 @@ func (h *AuthHandler) SendVerifyCode(c *gin.Context) {
 	}
 
 	response.Success(c, SendVerifyCodeResponse{
-		Message:   "Verification code sent successfully",
+		Message:   "If eligible, you will receive a verification code shortly.",
 		Countdown: result.Countdown,
 	})
 }
@@ -728,12 +728,13 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 	// 允许空请求体（向后兼容）
 	_ = c.ShouldBindJSON(&req)
 
-	// 如果提供了Refresh Token，撤销它
-	if req.RefreshToken != "" {
-		if err := h.authService.RevokeRefreshToken(c.Request.Context(), req.RefreshToken); err != nil {
-			slog.Debug("failed to revoke refresh token", "error", err)
-			// 不影响登出流程
-		}
+	var access string
+	if scheme, value, ok := strings.Cut(c.GetHeader("Authorization"), " "); ok && strings.EqualFold(scheme, "Bearer") {
+		access = strings.TrimSpace(value)
+	}
+	if err := h.authService.Logout(c.Request.Context(), access, req.RefreshToken); err != nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
 	}
 	h.consumePendingOAuthSessionOnLogout(c)
 	clearOAuthLogoutCookies(c)

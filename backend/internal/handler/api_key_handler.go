@@ -170,7 +170,7 @@ func (h *APIKeyHandler) GetByID(c *gin.Context) {
 
 	// 验证所有权
 	if key.UserID != subject.UserID {
-		response.NotFound(c, "API key not found")
+		response.ErrorFrom(c, service.ErrAPIKeyNotFound)
 		return
 	}
 
@@ -217,13 +217,27 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 		svcReq.RateLimit7d = *req.RateLimit7d
 	}
 
-	executeUserIdempotentJSON(c, "user.api_keys.create", req, service.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
+	var created *dto.APIKey
+	data, ok := userIdempotentResult(c, "user.api_keys.create.once", req, service.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
 		key, err := h.apiKeyService.Create(ctx, subject.UserID, svcReq)
 		if err != nil {
 			return nil, err
 		}
-		return dto.APIKeyFromService(key).Localized(c.GetHeader("Accept-Language")), nil
+		masked := dto.APIKeyFromService(key).Localized(c.GetHeader("Accept-Language"))
+		first := *masked
+		first.Key = key.Key
+		created = &first
+		return masked, nil
 	})
+	if !ok {
+		return
+	}
+	// 幂等存储只接收脱敏数据，重放时不再持有创建时的明文。
+	if created != nil {
+		data = created
+	}
+	c.Header("Cache-Control", "no-store")
+	response.Success(c, data)
 }
 
 // Update handles updating an API key

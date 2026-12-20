@@ -886,3 +886,20 @@ func (s *userHandlerEmailCacheStub) IncrNotifyVerifyCodeAttempts(context.Context
 func (s *userHandlerEmailCacheStub) ConsumePasswordResetToken(context.Context, string, string) (bool, error) {
 	return false, nil
 }
+
+func (s *userHandlerRefreshTokenCacheStub) StartSession(context.Context, string, time.Duration) error {
+	return nil
+}
+func (s *userHandlerRefreshTokenCacheStub) RenewSession(context.Context, string, time.Duration) error {
+	return nil
+}
+func (s *userHandlerRefreshTokenCacheStub) SessionActive(context.Context, string) (bool, error) {
+	return true, nil
+}
+
+func (s *userHandlerEmailCacheStub) ReserveDelivery(context.Context, string, string, time.Duration) (bool, error) {
+	return true, nil
+}
+func (s *userHandlerEmailCacheStub) ConsumeVerificationCode(ctx context.Context, key, code string) (bool, error) {
+	return true, s.DeleteVerificationCode(ctx, key)
+}

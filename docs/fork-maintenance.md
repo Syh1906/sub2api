@@ -39,6 +39,16 @@
 
 ## 自有功能与修复
 
+### 网页会话、邮箱验证和 API Key 可见范围（v0.2.22-fork.16）
+
+- [登录服务](../backend/internal/service/auth_service.go)对每个设备使用独立的 Redis 会话。退出后，该会话的访问和续期凭据同时失效。旧版本签发的会话需要重新登录，独立 API Key 不受网页退出影响。
+- [邮件缓存](../backend/internal/repository/email_cache.go)在发信入队前按用途和邮箱限制重发，间隔为 5 分钟。验证码有效期为 15 分钟，成功校验后只能消费一次。换绑凭据与当前用户关联，恢复链接与账户和密码版本关联。注册和换绑发码不披露地址是否已被占用。
+- [API Key 接口](../backend/internal/handler/api_key_handler.go)只在创建成功的首次响应中提供完整值。列表、详情、嵌套用量、管理查询和幂等重放仅显示尾号。查不到的记录和不属于当前账户的记录统一返回 404。
+- [模型鉴权](../backend/internal/server/middleware/api_key_auth.go)与 [Gemini 鉴权](../backend/internal/server/middleware/api_key_auth_google.go)只接受请求头中的凭据。过期密钥不能查询用量、账单或任务，额度耗尽但身份有效的密钥仍可查询本人数据。来源限制拒绝时不返回地址。
+- 公开设置和首屏数据省略内部构建版本。新建 OpenAI 分组时，管理端默认选中接受 Messages 输入，已有分组保留原设置。
+
+[会话与验证码测试](../backend/internal/repository/session_email_test.go)覆盖撤销后续期、并发重发、用途隔离、过期和一次性消费。[密钥响应测试](../backend/internal/handler/dto/key_visibility_test.go)核对响应脱敏。真实邮件送达和部署环境的入口代理配置需单独验证。
+
 ### 按付款时间切换文字兑换码退款条件（v0.2.22-fork.15）
 
 [正式版 v0.2.22-fork.15](https://github.com/Syh1906/sub2api/releases/tag/v0.2.22-fork.15) 包含[退款资格校验与配置](https://github.com/Syh1906/sub2api/commit/692e72d291741ba523e5769461493404c98e9aaf)。

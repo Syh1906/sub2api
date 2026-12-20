@@ -3614,3 +3614,20 @@ func (s *oauthPendingFlowEmailCacheStub) IncrNotifyVerifyCodeAttempts(context.Co
 func (s *oauthPendingFlowEmailCacheStub) ConsumePasswordResetToken(context.Context, string, string) (bool, error) {
 	return false, nil
 }
+
+func (s *oauthPendingFlowRefreshTokenCacheStub) StartSession(context.Context, string, time.Duration) error {
+	return nil
+}
+func (s *oauthPendingFlowRefreshTokenCacheStub) RenewSession(context.Context, string, time.Duration) error {
+	return nil
+}
+func (s *oauthPendingFlowRefreshTokenCacheStub) SessionActive(context.Context, string) (bool, error) {
+	return true, nil
+}
+
+func (s *oauthPendingFlowEmailCacheStub) ReserveDelivery(context.Context, string, string, time.Duration) (bool, error) {
+	return true, nil
+}
+func (s *oauthPendingFlowEmailCacheStub) ConsumeVerificationCode(ctx context.Context, key, code string) (bool, error) {
+	return true, s.DeleteVerificationCode(ctx, key)
+}

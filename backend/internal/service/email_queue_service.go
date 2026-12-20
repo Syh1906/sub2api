@@ -17,6 +17,7 @@ const (
 
 // EmailTask 邮件发送任务
 type EmailTask struct {
+	Scope    string
 	Email    string
 	SiteName string
 	TaskType string // "verify_code" or "password_reset"
@@ -83,13 +84,13 @@ func (s *EmailQueueService) processTask(workerID int, task EmailTask) {
 
 	switch task.TaskType {
 	case TaskTypeVerifyCode:
-		if err := s.emailService.SendVerifyCode(ctx, task.Email, task.SiteName, task.Locale); err != nil {
+		if err := s.emailService.sendScopedCode(ctx, task.Scope, task.Email, task.SiteName, task.Locale); err != nil {
 			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d failed to send verify code to %s: %v", workerID, task.Email, err)
 		} else {
 			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d sent verify code to %s", workerID, task.Email)
 		}
 	case TaskTypePasswordReset:
-		if err := s.emailService.SendPasswordResetEmailWithCooldown(ctx, task.Email, task.SiteName, task.ResetURL, task.Locale); err != nil {
+		if err := s.emailService.sendScopedReset(ctx, task.Scope, task.Email, task.SiteName, task.ResetURL, task.Locale); err != nil {
 			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d failed to send password reset to %s: %v", workerID, task.Email, err)
 		} else {
 			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d sent password reset to %s", workerID, task.Email)
@@ -101,11 +102,15 @@ func (s *EmailQueueService) processTask(workerID int, task EmailTask) {
 
 // EnqueueVerifyCode 将验证码发送任务加入队列
 func (s *EmailQueueService) EnqueueVerifyCode(email, siteName string, locale ...string) error {
+	return s.enqueueCode(email, email, siteName, firstEmailLocale(locale))
+}
+func (s *EmailQueueService) enqueueCode(scope, email, siteName, locale string) error {
 	task := EmailTask{
+		Scope:    scope,
 		Email:    email,
 		SiteName: siteName,
 		TaskType: TaskTypeVerifyCode,
-		Locale:   firstEmailLocale(locale),
+		Locale:   locale,
 	}
 
 	select {
@@ -119,12 +124,16 @@ func (s *EmailQueueService) EnqueueVerifyCode(email, siteName string, locale ...
 
 // EnqueuePasswordReset 将密码重置邮件任务加入队列
 func (s *EmailQueueService) EnqueuePasswordReset(email, siteName, resetURL string, locale ...string) error {
+	return s.enqueueReset(email, email, siteName, resetURL, firstEmailLocale(locale))
+}
+func (s *EmailQueueService) enqueueReset(scope, email, siteName, resetURL, locale string) error {
 	task := EmailTask{
+		Scope:    scope,
 		Email:    email,
 		SiteName: siteName,
 		TaskType: TaskTypePasswordReset,
 		ResetURL: resetURL,
-		Locale:   firstEmailLocale(locale),
+		Locale:   locale,
 	}
 
 	select {
