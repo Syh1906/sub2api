@@ -82,7 +82,7 @@ func waffoCall(ctx context.Context, path string, raw []byte, signature string, r
 		if path == "/checkout" && errors.As(err, &op) && op.Op == "dial" {
 			return fmt.Errorf("%w: %w", errWaffoNotSent, err)
 		}
-		return fmt.Errorf("Waffo %s: %w", path, err)
+		return fmt.Errorf("request to Waffo %s: %w", path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if path == "/checkout" && resp.StatusCode == http.StatusUnprocessableEntity {
@@ -100,7 +100,7 @@ func waffoCall(ctx context.Context, path string, raw []byte, signature string, r
 	}
 }
 
-var errWaffoNotSent = errors.New("Waffo checkout not dispatched")
+var errWaffoNotSent = errors.New("could not dispatch Waffo checkout")
 
 type waffoSession struct {
 	ID, URL                   string
