@@ -184,7 +184,7 @@ func TestPlazaUsesGroupReasoningEffortMultipliers(t *testing.T) {
 		Models: []string{"custom-model"}, BillingMode: BillingModeToken,
 		ReasoningEffortMultipliers: map[string]float64{"high": 1.5},
 	}}}
-	(&ModelPlazaService{}).fillDisplayPricing(context.Background(), m, g)
+	(&ModelPlazaService{}).fillDisplayPricingAt(context.Background(), m, g, time.Now())
 	require.Equal(t, map[string]float64{"high": 1.5}, m.Pricing.ReasoningEffortMultipliers)
 	m.Pricing.ReasoningEffortMultipliers["high"] = 9
 	require.Equal(t, 1.5, g.ModelPricing[0].ReasoningEffortMultipliers["high"])
