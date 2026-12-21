@@ -114,6 +114,10 @@ func (s *BillingService) ResolveContextPricingSchedule(ctx context.Context, reso
 		Resolver:       resolver,
 		Resolved:       resolved,
 	}
+	if resolved.Source == PricingSourceChannel {
+		// 渠道分时倍率单独返回，零时刻让阶梯表保留标准单价。
+		req.PricingAt = time.Time{}
+	}
 	probe := func(tokens UsageTokens) (*CostBreakdown, error) {
 		r := req
 		r.Tokens = tokens

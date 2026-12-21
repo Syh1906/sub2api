@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
@@ -572,13 +573,20 @@ func TestListGroups_TimePricingPassthrough(t *testing.T) {
 	}}
 	groups := []Group{{ID: 10, Name: "cn", Platform: PlatformDeepseek, RateMultiplier: 1, LongContextPricingEnabled: true}}
 	svc := newPlazaServiceWithBilling(channels, groups, map[int64]string{10: PlatformDeepseek}, nil)
-	out, err := svc.ListGroups(context.Background())
+	loc, err := time.LoadLocation("Asia/Shanghai")
 	require.NoError(t, err)
-	m := out[0].Models[0]
-	require.NotNil(t, m.TimePricing)
-	require.Equal(t, "Asia/Shanghai", m.TimePricing.Timezone)
-	require.Len(t, m.TimePricing.Periods, 1)
-	require.InDelta(t, 0.5, m.TimePricing.Periods[0].Multiplier, 1e-12)
-	// 展示单价为标准时段价
-	require.InDelta(t, 0.28e-6, *m.Pricing.InputPrice, 1e-15)
+	for _, at := range []time.Time{
+		time.Date(2026, 12, 21, 2, 0, 0, 0, loc),
+		time.Date(2026, 12, 21, 8, 30, 0, 0, loc),
+	} {
+		out, err := svc.listGroupsAt(t.Context(), at)
+		require.NoError(t, err)
+		m := out[0].Models[0]
+		require.NotNil(t, m.TimePricing)
+		require.Equal(t, "Asia/Shanghai", m.TimePricing.Timezone)
+		require.Len(t, m.TimePricing.Periods, 1)
+		require.InDelta(t, 0.5, m.TimePricing.Periods[0].Multiplier, 1e-12)
+		require.InDelta(t, 0.28e-6, *m.Pricing.InputPrice, 1e-15, "标准输入单价 %s", at)
+		require.InDelta(t, 0.42e-6, *m.Pricing.OutputPrice, 1e-15, "标准输出单价 %s", at)
+	}
 }

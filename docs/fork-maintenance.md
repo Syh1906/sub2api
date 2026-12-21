@@ -25,6 +25,7 @@ v0.2.22-fork.18 引入分组定价接口，接口版本为 1。沿用现有分�
 - 分组创建和更新支持单一精确型号的 `group_rule.kind`。跟随官方价使用 `official`。支持的 DeepSeek 型号使用内置峰谷单价和 2026、2027 年节假日日历，后续日期和厂商改价需更新[报价来源](../backend/internal/service/official_quote.go)。其他型号使用有厂商链接的同名目录价。缺少来源时拒绝新增，已有规则保留上次保存的单价。
 - 自定义规则支持按次或按张的固定价 `fixed`、分辨率价 `resolution`、按量价 `usage` 和上下文阶梯 `context`。分辨率未单列时使用 2K 价。超过上下文上限时整单进入下一档。可选时段按指定时区匹配，命中时使用该时段的单价或分辨率价格。旧记录沿用原有计费方式。
 - [分组校验与计算](../backend/internal/service/group_pricing_rule.go)与[模型广场](../backend/internal/service/model_plaza_service.go)共用当前有效价格。DeepSeek 官方参考价与默认价按同一时点取值，分组倍率只应用于客户费用。
+- 渠道分时定价的[阶梯表](../backend/internal/service/billing_context_schedule.go)返回标准单价，`time_pricing` 单独列出时段和倍率。[模型广场测试](../backend/internal/service/model_plaza_service_test.go)覆盖折扣时段和结束边界，防止展示价重复计算折扣。
 - 原生分组页将新规则列为只读。只改倍率时省略价格数组，编辑旧单价时保留新规则。默认渠道映射下，通用和 OpenAI 网关优先使用对外型号的精确分组规则。旧价格记录保留原有的型号选择顺序。
 - 分组详情与模型广场的 `peak_factor` 是按服务时区计算的当期订阅高峰因子，普通请求乘一次，图片按次或按张结算时不叠加。固定按请求收费时，普通请求与出图请求的数量单位相同，倍率可能不同。按张收费时，纯文字响应按零张计算。
 - 模型广场按组返回 `quote_valid_ms`，表示本次报价最多可复用的毫秒数。客户端按最早期限重新取价。秒级时段、订阅高峰以及时区偏移变化都可能提前结束有效期。
