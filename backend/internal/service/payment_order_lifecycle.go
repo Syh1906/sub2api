@@ -123,10 +123,15 @@ func (s *PaymentService) AdminCancelOrder(ctx context.Context, orderID int64) (s
 
 func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, fs, op, ad string) (string, error) {
 	state := TextCheckoutState(o)
-	if state == "needs_review" || state == "waiting_payment" {
+	// Waffo 收银链接与本地订单同时到期，迟到的签名通知仍按原单交付。
+	expireWaffo := fs == OrderStatusExpired && o.PaymentType == "waffo" && o.OrderType == TextVoucherOrder
+	if (state == "needs_review" || state == "waiting_payment") && !expireWaffo {
 		return "", infraerrors.Conflict("CHECKOUT_UNCONFIRMED", "merchant confirmation is pending")
 	}
-	if o.OrderType == TextVoucherOrder && o.PaymentTradeNo != "" {
+	if o.OrderType == TextVoucherOrder && o.PaymentType == "waffo" && o.PaymentTradeNo != "" && fs != OrderStatusExpired {
+		return "", infraerrors.Conflict("CHECKOUT_UNCONFIRMED", "wait for the hosted checkout to expire")
+	}
+	if o.OrderType == TextVoucherOrder && o.PaymentType == "creem" && o.PaymentTradeNo != "" {
 		remote, err := s.readOriginalTextCheckout(ctx, o, o.PaymentTradeNo)
 		if err != nil {
 			return "", err
@@ -153,6 +158,9 @@ func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, 
 		}
 	}
 	update := s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(o.ID), paymentorder.StatusEQ(OrderStatusPending))
+	if expireWaffo {
+		update.ClearCheckoutCiphertext()
+	}
 	if o.OrderType == TextVoucherOrder {
 		// Do not cancel a ready order if a concurrent dispatch already claimed it.
 		update.Where(paymentorder.UpdatedAtEQ(o.UpdatedAt))

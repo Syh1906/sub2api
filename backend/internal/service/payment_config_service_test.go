@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -472,6 +473,34 @@ func TestUpdatePaymentConfig_PersistsVisibleMethodRouting(t *testing.T) {
 	}
 	if repo.values[SettingPaymentVisibleMethodWxpaySource] != VisibleMethodSourceOfficialWechat {
 		t.Fatalf("wxpay source = %q, want %q", repo.values[SettingPaymentVisibleMethodWxpaySource], VisibleMethodSourceOfficialWechat)
+	}
+}
+
+func TestUpdatePaymentConfig_VoucherChannelInput(t *testing.T) {
+	for _, tc := range []struct {
+		body, want string
+		invalid    bool
+	}{
+		{`{"enabled":true}`, "creem", false},
+		{`{"text_voucher_channels":[]}`, "", false},
+		{`{"text_voucher_channels":["waffo","creem"]}`, "waffo,creem", false},
+		{`{"text_voucher_channels":null,"enabled":true}`, "creem", true},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			repo := &paymentConfigSettingRepoStub{values: map[string]string{SettingTextVoucherChannels: "creem"}}
+			svc := &PaymentConfigService{settingRepo: repo}
+			var req UpdatePaymentConfigRequest
+			err := json.Unmarshal([]byte(tc.body), &req)
+			if err == nil {
+				err = svc.UpdatePaymentConfig(context.Background(), req)
+			}
+			if (err != nil) != tc.invalid || repo.values[SettingTextVoucherChannels] != tc.want {
+				t.Fatalf("channels = %q, error = %v", repo.values[SettingTextVoucherChannels], err)
+			}
+			if tc.invalid && len(repo.updates) != 0 {
+				t.Fatal("invalid channels must reject the entire update")
+			}
+		})
 	}
 }
 

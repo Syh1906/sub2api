@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -809,13 +810,21 @@ func (h *PaymentHandler) TextOffers(c *gin.Context) {
 }
 
 func (h *PaymentHandler) CreemWebhook(c *gin.Context) {
+	h.textWebhook(c, "creem-signature", h.paymentService.HandleCreemEvent)
+}
+
+func (h *PaymentHandler) WaffoWebhook(c *gin.Context) {
+	h.textWebhook(c, "X-Waffo-Signature", h.paymentService.HandleWaffoEvent)
+}
+
+func (h *PaymentHandler) textWebhook(c *gin.Context, header string, handle func(context.Context, []byte, string) error) {
 	const limit = 1 << 20
 	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, limit))
 	if err != nil {
 		c.Status(http.StatusRequestEntityTooLarge)
 		return
 	}
-	if err = h.paymentService.HandleCreemEvent(c.Request.Context(), body, c.GetHeader("creem-signature")); err != nil {
+	if err = handle(c.Request.Context(), body, c.GetHeader(header)); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}

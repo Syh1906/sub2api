@@ -1,0 +1,163 @@
+import { verifyWebhook } from '@waffo/pancake-ts'
+
+const tiers = [10, 20, 50, 100]
+
+export class Rejected extends Error {}
+
+// 仅在尚未调用 SDK 创建收银会话时使用。调用后即使报错，也可能已创建交易。
+export class NotDispatched extends Rejected {
+  name = 'NotDispatched'
+}
+
+function requireMatch(ok) {
+  if (!ok) throw new Rejected('WAFFO_MISMATCH')
+}
+
+async function query(client, query, variables) {
+  const result = await client.graphql.query({ query, variables })
+  if (result.errors?.length || !result.data) throw new Error('WAFFO_QUERY_FAILED')
+  return result.data
+}
+
+function displayAmount(value) {
+  return typeof value === 'string' && /^\d{1,9}(\.\d{1,2})?$/.test(value)
+}
+
+function cents(value) {
+  requireMatch(displayAmount(value))
+  const [whole, fraction = ''] = value.split('.')
+  return Number(whole) * 100 + Number(fraction.padEnd(2, '0'))
+}
+
+function usd(money) {
+  // GraphQL Money.amount 使用美分，商品报价和通知中的金额使用美元。
+  requireMatch(money?.currency === 'USD' && typeof money.amount === 'string' && /^\d{1,11}$/.test(money.amount))
+  return Number(money.amount)
+}
+
+export async function catalog(client, config) {
+  const { store, mode, products } = config
+  requireMatch(store && (mode === 'test' || mode === 'prod'))
+  const { store: merchantStore, onetimeProducts } = await query(client, `query($store: String!) {
+    store(id: $store) { id storeWebhooks { testMode channel events } }
+    onetimeProducts(storeId: $store) {
+      id status hasProdVersion prices {currency priceInfo {amount}}
+    }
+  }`, { store })
+  // 商户 API 按密钥所在环境返回通知配置。查价与提交收银前都核对，避免跨环境付款后无法发码。
+  const hooks = merchantStore?.storeWebhooks
+  if (merchantStore?.id !== store || !Array.isArray(hooks) ||
+    !hooks.every(hook => hook.testMode === (mode === 'test')) ||
+    !hooks.some(hook => hook.channel === 'http' && hook.events.includes('order.completed'))) {
+    return { store, mode, products: {} }
+  }
+  const available = {}
+  for (const tier of tiers) {
+    if (!products[tier]) continue
+    const product = onetimeProducts.find(item => item.id === products[tier])
+    if (product?.status !== 'active' || (mode === 'prod' && !product.hasProdVersion)) continue
+    const price = product.prices?.find(item => item.currency === 'USD')?.priceInfo?.amount
+    if (displayAmount(price) && cents(price) === tier * 100) {
+      available[tier] = product.id
+    }
+  }
+  return { store, mode, products: available }
+}
+
+export async function checkout(client, config, input) {
+  const { tier, product, buyer, trade, success, expires } = input
+  const started = Date.now()
+  const { store, mode, products } = await catalog(client, config).catch(cause => {
+    throw new NotDispatched('CATALOG_UNAVAILABLE', { cause })
+  })
+  const remaining = expires - Math.ceil((Date.now() - started) / 1000)
+  if (input.store !== store || input.mode !== mode || !product || products[tier] !== product ||
+    !buyer || !trade || !Number.isSafeInteger(expires) || remaining < 60) {
+    throw new NotDispatched('OFFER_UNAVAILABLE')
+  }
+  const result = await client.checkout.authenticated.create({
+    productId: product, currency: 'USD', buyerIdentity: buyer, orderMerchantExternalId: trade,
+    successUrl: success, expiresInSeconds: remaining, allowPromotionCodes: false,
+  }, { idempotencyKey: trade })
+  const url = hostedURL(result.checkoutUrl)
+  requireMatch(result.sessionId && url.hash.startsWith('#token=') && result.expiresAt && result.tokenExpiresAt)
+  return { id: result.sessionId, url: result.checkoutUrl, expiresAt: result.expiresAt, tokenExpiresAt: result.tokenExpiresAt }
+}
+
+function hostedURL(value) {
+  const url = new URL(value)
+  requireMatch(url.origin === 'https://pancake.waffo.ai' && !url.username && !url.password)
+  return url
+}
+
+export async function renew(client, config, input) {
+  requireMatch(input.store === config.store && input.mode === config.mode && input.buyer)
+  const url = hostedURL(input.url)
+  const session = await client.auth.issueSessionToken({ storeId: config.store, buyerIdentity: input.buyer })
+  requireMatch(session.token && session.expiresAt)
+  url.hash = 'token=' + session.token
+  return { url: url.href, tokenExpiresAt: session.expiresAt }
+}
+
+export async function transaction(client, config, orderID, paymentID) {
+  const { onetimeOrder: order } = await query(client, `query($id: String!) {
+    onetimeOrder(id: $id) {
+      id storeId status testMode currency orderMerchantExternalId merchantProvidedBuyerIdentity
+      onetimeProduct {id}
+      total {amount currency} subtotal {amount currency} taxAmount {amount currency} discountAmount {amount currency}
+      payments {
+        id status testMode createdAt amount {amount currency} refundedAmount {amount currency}
+        isFullyRefunded refunds {id status createdAt}
+      }
+    }
+  }`, { id: orderID })
+  requireMatch(order?.id === orderID && order.storeId === config.store &&
+    order.testMode === (config.mode === 'test') && order.currency === 'USD' &&
+    order.orderMerchantExternalId && order.merchantProvidedBuyerIdentity && order.onetimeProduct?.id)
+  const payment = order.payments.find(item => item.id === paymentID)
+  requireMatch(payment && payment.testMode === order.testMode && payment.status === 'succeeded')
+  const total = usd(order.total)
+  const paid = usd(payment.amount)
+  const refunded = usd(payment.refundedAmount)
+  const subtotal = usd(order.subtotal)
+  requireMatch(total === paid && total === subtotal + usd(order.taxAmount) &&
+    usd(order.discountAmount) === 0 && payment.isFullyRefunded === (refunded === paid))
+  return {
+    store: config.store, mode: config.mode, trade: order.orderMerchantExternalId,
+    buyer: order.merchantProvidedBuyerIdentity, product: order.onetimeProduct.id,
+    order: order.id, payment: payment.id, status: order.status, paid, subtotal, refunded,
+    paidAt: payment.createdAt, refunds: payment.refunds,
+  }
+}
+
+export function authenticate(config, raw, signature) {
+  let event
+  try {
+    event = verifyWebhook(raw, signature, { environment: config.mode })
+  } catch {
+    throw new Rejected('INVALID_SIGNATURE')
+  }
+  requireMatch(event.id && event.mode === config.mode && event.storeId === config.store)
+  return event
+}
+
+export async function confirm(client, config, event) {
+  const { eventType, data } = event
+  if (!['order.completed', 'refund.succeeded', 'refund.failed'].includes(eventType)) return { ignored: true }
+  requireMatch(data?.orderId && data.paymentId && data.currency === 'USD' && data.orderMerchantExternalId)
+  const tx = await transaction(client, config, data.orderId, data.paymentId)
+  requireMatch(tx.trade === data.orderMerchantExternalId && tx.buyer === data.merchantProvidedBuyerIdentity)
+  if (eventType === 'order.completed') {
+    requireMatch(data.paymentStatus === 'succeeded' && tx.status === 'completed' &&
+      (data.chargedAmount === undefined || tx.paid === cents(data.chargedAmount)) && tx.refunded === 0)
+  } else {
+    const status = eventType === 'refund.succeeded' ? 'succeeded' : 'failed'
+    requireMatch(data.refundStatus === status && tx.refunds.some(r => r.id === event.eventId && r.status === status))
+    // 渠道未上报金额时只采信已核对的原交易，不以商品标价补齐实付金额。
+    const expected = status === 'succeeded' ? tx.paid : 0
+    requireMatch(tx.refunded === expected &&
+      (data.originalChargedAmount === undefined || cents(data.originalChargedAmount) === tx.paid) &&
+      (data.refundedAmount === undefined || cents(data.refundedAmount) === expected))
+  }
+  return { ...tx, event: eventType, refundCreatedAt: data.refundCreatedAt }
+}

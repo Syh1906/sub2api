@@ -6,18 +6,33 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
+	"strings"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
+	"github.com/Wei-Shaw/sub2api/ent/setting"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
+// Waffo 建立收银会话时至少还需 60 秒。订单仅有一分钟时，落单和查价已占去部分时间。
+func (cfg *PaymentConfig) supportsTextCheckoutWindow(channel string) bool {
+	return channel != "waffo" || cfg.OrderTimeoutMin != 1
+}
+
 func (s *PaymentService) createTextOrder(ctx context.Context, req CreateOrderRequest, cfg *PaymentConfig) (*CreateOrderResponse, error) {
 	tier := int(req.Amount)
-	c := s.creemClient()
-	if req.PaymentType != "creem" || req.PlanID != 0 || req.purchaseKeyHash == "" || req.Amount != float64(tier) || !c.ready(tier) {
+	if !slices.Contains(cfg.TextVoucherChannels, req.PaymentType) || !cfg.supportsTextCheckoutWindow(req.PaymentType) ||
+		req.PlanID != 0 || req.purchaseKeyHash == "" || req.Amount != float64(tier) {
+		return nil, infraerrors.BadRequest("TEXT_OFFER_UNAVAILABLE", "text offer is unavailable")
+	}
+	c, err := s.textCatalogFor(ctx, req.PaymentType)
+	if err != nil {
+		return nil, err
+	}
+	if c.Products[tier] == "" {
 		return nil, infraerrors.BadRequest("TEXT_OFFER_UNAVAILABLE", "text offer is unavailable")
 	}
 	ret, err := CanonicalizeReturnURL(req.ReturnURL, req.SrcHost, req.SrcURL)
@@ -37,7 +52,7 @@ func (s *PaymentService) createTextOrder(ctx context.Context, req CreateOrderReq
 	if err = s.checkCancelRateLimit(ctx, req.UserID, cfg); err != nil {
 		return nil, err
 	}
-	sel := &payment.InstanceSelection{ProviderKey: "creem", Config: map[string]string{"product": c.products[tier], "mode": c.mode, "return_url": ret}}
+	sel := &payment.InstanceSelection{ProviderKey: c.Provider, Config: map[string]string{"product": c.Products[tier], "mode": c.Mode, "store": c.Store, "return_url": ret}}
 	o, err := s.createOrderInTx(ctx, req, user, nil, cfg, req.Amount, req.Amount, 0, req.Amount, 0, sel)
 	if err != nil {
 		if prior, lookupErr := s.findPurchase(ctx, req); prior != nil || lookupErr != nil {
@@ -46,6 +61,30 @@ func (s *PaymentService) createTextOrder(ctx context.Context, req CreateOrderReq
 		return nil, err
 	}
 	return s.startTextCheckout(ctx, o)
+}
+
+// 远端查价期间管理员可能关闭渠道。新单写入前锁定两项设置，已有订单不经过此处。
+func checkTextChannelAtCreation(ctx context.Context, tx *dbent.Tx, channel string) error {
+	rows, err := tx.Setting.Query().Where(setting.KeyIn(SettingPaymentEnabled, SettingTextVoucherChannels)).ForShare().All(ctx)
+	if err != nil {
+		return err
+	}
+	var enabled, selected bool
+	for _, row := range rows {
+		switch row.Key {
+		case SettingPaymentEnabled:
+			enabled = row.Value == "true"
+		case SettingTextVoucherChannels:
+			selected = slices.Contains(strings.Split(row.Value, ","), channel)
+		}
+	}
+	if !enabled {
+		return infraerrors.Forbidden("PAYMENT_DISABLED", "payment system is disabled")
+	}
+	if !selected {
+		return infraerrors.BadRequest("TEXT_OFFER_UNAVAILABLE", "text offer is unavailable")
+	}
+	return nil
 }
 
 func textRefundExpired(paidAt, at time.Time) bool {
@@ -131,11 +170,13 @@ func (s *PaymentService) deliverTextPurchase(ctx context.Context, event textPaym
 		ord.Paid == ord.Due && (ord.Paid == base || ord.Paid == base+ord.Tax)
 	paid := ord.Type == "onetime" && ord.Status == "paid" && ord.Product == product && ord.Currency == "USD" && ord.ID != "" && ord.Transaction != ""
 	checkoutMatches := event.Status == "completed" && event.ID != "" && (o.PaymentTradeNo == "" || o.PaymentTradeNo == event.ID)
-	if !correctProduct || !correctAmount || !paid || !checkoutMatches || o.ProviderSnapshot["mode"] != s.creemClient().mode {
+	if o.PaymentType != "creem" || !correctProduct || !correctAmount || !paid || !checkoutMatches || o.ProviderSnapshot["mode"] != s.creemClient().mode {
 		return infraerrors.Conflict("PAYMENT_MISMATCH", "checkout does not match the purchased product")
 	}
-	// The signed checkout.completed snapshot contains the paid order's update time.
-	// A manually resent event has a new envelope timestamp.
+	return issueTextVoucher(ctx, tx, o, event.ID, ord)
+}
+
+func issueTextVoucher(ctx context.Context, tx *dbent.Tx, o *dbent.PaymentOrder, checkoutID string, ord textPaidOrder) error {
 	now := time.Now()
 	if ord.UpdatedAt.IsZero() || ord.UpdatedAt.After(now) {
 		return infraerrors.Conflict("PAYMENT_TIME_UNVERIFIED", "missing or future paid order timestamp")
@@ -166,7 +207,7 @@ func (s *PaymentService) deliverTextPurchase(ctx context.Context, event textPaym
 		return infraerrors.Conflict("INVALID_STATUS", "order cannot receive payment")
 	}
 	var random [14]byte
-	if _, err = rand.Read(random[:]); err != nil {
+	if _, err := rand.Read(random[:]); err != nil {
 		return err
 	}
 	code := "TXT-" + hex.EncodeToString(random[:])
@@ -178,7 +219,7 @@ func (s *PaymentService) deliverTextPurchase(ctx context.Context, event textPaym
 	if err != nil {
 		return err
 	}
-	_, err = tx.PaymentOrder.UpdateOneID(o.ID).SetPaidAt(ord.UpdatedAt).SetCompletedAt(now).SetStatus(OrderStatusCompleted).SetPaymentTradeNo(event.ID).SetPayAmount(float64(ord.Paid) / 100).ClearPayURL().SetRechargeCode(code).Save(ctx)
+	_, err = tx.PaymentOrder.UpdateOneID(o.ID).SetPaidAt(ord.UpdatedAt).SetCompletedAt(now).SetStatus(OrderStatusCompleted).SetPaymentTradeNo(checkoutID).SetPayAmount(float64(ord.Paid) / 100).ClearPayURL().ClearCheckoutCiphertext().SetRechargeCode(code).Save(ctx)
 	if err != nil {
 		return err
 	}

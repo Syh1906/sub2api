@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func verifyTextCheckoutRecovery(t *testing.T, db *sql.DB, ent *dbent.Client, svc *service.PaymentService, uid, other int64) {
+func verifyTextCheckoutRecovery(t *testing.T, db *sql.DB, ent *dbent.Client, svc *service.PaymentService, config *service.PaymentConfigService, uid, other int64) {
 	t.Helper()
 	ctx := context.Background()
 	previous := http.DefaultTransport
@@ -93,7 +93,9 @@ func verifyTextCheckoutRecovery(t *testing.T, db *sql.DB, ent *dbent.Client, svc
 	require.Equal(t, service.OrderStatusPending, lookup("checkout-before-send").Status)
 	trigger("DROP TRIGGER skip_cancel ON payment_orders")
 	trigger("DROP FUNCTION skip_cancel_fixture()")
+	require.NoError(t, config.UpdatePaymentConfig(ctx, service.UpdatePaymentConfigRequest{TextVoucherChannels: []string{"waffo"}}))
 	done, err := svc.ContinueTextCheckout(ctx, first.OrderID, uid)
+	require.NoError(t, config.UpdatePaymentConfig(ctx, service.UpdatePaymentConfigRequest{TextVoucherChannels: []string{"creem"}}))
 	require.NoError(t, err)
 	require.NotEmpty(t, done.PayURL)
 	require.Equal(t, 1, posts)

@@ -146,6 +146,9 @@ func (s *PaymentService) sendTextRefund(ctx context.Context, o *dbent.PaymentOrd
 	if n == 0 {
 		return nil, infraerrors.Conflict("INVALID_STATUS", "refund already submitted")
 	}
+	if o.PaymentType == "waffo" {
+		return &RefundResult{Warning: "waffo_dashboard_required", TransactionID: lot.txID, RequestedAt: o.RefundRequestedAt}, nil
+	}
 	status, callErr := s.dispatchTextRefund(ctx, o, lot)
 	// Once the merchant has responded, a disconnected operator must not prevent
 	// saving the terminal result and returning this hold exactly once.
@@ -287,7 +290,7 @@ func (s *PaymentService) confirmTextRefundEvent(ctx context.Context, v textRefun
 	if err != nil {
 		return err
 	}
-	if o.ProviderSnapshot["mode"] != s.creemClient().mode || v.Amount != lot.cents {
+	if o.PaymentType != "creem" || o.ProviderSnapshot["mode"] != s.creemClient().mode || v.Amount != lot.cents {
 		return infraerrors.Conflict("REFUND_MISMATCH", "refund does not match transaction")
 	}
 	transaction := v.Transaction
@@ -339,6 +342,9 @@ func (lot textRefundLot) matchesUnrefunded(t creemTransaction) bool {
 	return t.ID == lot.txID && t.Order == lot.merchantOrder && t.Currency == "USD" && t.Status == "paid" && t.Paid == lot.cents && t.Refunded == 0
 }
 func (s *PaymentService) textRefundTransaction(ctx context.Context, o *dbent.PaymentOrder, lot textRefundLot) (creemTransaction, error) {
+	if o.PaymentType == "waffo" {
+		return waffoRefundTransaction(ctx, o, lot)
+	}
 	var t creemTransaction
 	c := s.creemClient()
 	if o.ProviderSnapshot["mode"] != c.mode {

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -18,6 +19,7 @@ import (
 
 const (
 	SettingPaymentEnabled          = "payment_enabled"
+	SettingTextVoucherChannels     = "TEXT_VOUCHER_CHANNELS"
 	SettingMinRechargeAmount       = "MIN_RECHARGE_AMOUNT"
 	SettingMaxRechargeAmount       = "MAX_RECHARGE_AMOUNT"
 	SettingDailyRechargeLimit      = "DAILY_RECHARGE_LIMIT"
@@ -53,6 +55,7 @@ const (
 
 // PaymentConfig holds the payment system configuration.
 type PaymentConfig struct {
+	TextVoucherChannels       []string `json:"text_voucher_channels"`
 	Enabled                   bool     `json:"enabled"`
 	MinAmount                 float64  `json:"min_amount"`
 	MaxAmount                 float64  `json:"max_amount"`
@@ -92,8 +95,25 @@ type PaymentConfig struct {
 	AlipayMobilePrecreateDeepLink bool `json:"alipay_mobile_precreate_deep_link"`
 }
 
+// 省略渠道时保留设置，清空渠道必须显式提交空数组。
+type VoucherChannelSelection []string
+
+func (channels *VoucherChannelSelection) UnmarshalJSON(data []byte) error {
+	var values []string
+	if err := json.Unmarshal(data, &values); err != nil {
+		return err
+	}
+	if values == nil {
+		return fmt.Errorf("text_voucher_channels must be an array")
+	}
+	*channels = values
+	return nil
+}
+
 // UpdatePaymentConfigRequest contains fields to update payment configuration.
 type UpdatePaymentConfigRequest struct {
+	TextVoucherChannels VoucherChannelSelection `json:"text_voucher_channels,omitzero"`
+
 	Enabled                   *bool    `json:"enabled"`
 	MinAmount                 *float64 `json:"min_amount"`
 	MaxAmount                 *float64 `json:"max_amount"`
@@ -234,7 +254,7 @@ func (s *PaymentConfigService) GetPaymentConfig(ctx context.Context) (*PaymentCo
 	keys := []string{
 		SettingPaymentEnabled, SettingMinRechargeAmount, SettingMaxRechargeAmount,
 		SettingDailyRechargeLimit, SettingOrderTimeoutMinutes, SettingMaxPendingOrders,
-		SettingEnabledPaymentTypes, SettingBalancePayDisabled, SettingBalanceRechargeCurrency, SettingBalanceRechargeMult, SettingSubscriptionUSDToCNYRate, SettingRechargeFeeRate, SettingLoadBalanceStrategy,
+		SettingTextVoucherChannels, SettingEnabledPaymentTypes, SettingBalancePayDisabled, SettingBalanceRechargeCurrency, SettingBalanceRechargeMult, SettingSubscriptionUSDToCNYRate, SettingRechargeFeeRate, SettingLoadBalanceStrategy,
 		SettingRechargeBonusTiers, SettingRechargeBonusMode, SettingRechargeBonusNotice,
 		SettingProductNamePrefix, SettingProductNameSuffix,
 		SettingHelpImageURL, SettingHelpText,
@@ -255,7 +275,12 @@ func (s *PaymentConfigService) GetPaymentConfig(ctx context.Context) (*PaymentCo
 }
 
 func (s *PaymentConfigService) parsePaymentConfig(vals map[string]string) *PaymentConfig {
+	channels := []string{}
+	if value := vals[SettingTextVoucherChannels]; value != "" {
+		channels = strings.Split(value, ",")
+	}
 	cfg := &PaymentConfig{
+		TextVoucherChannels:       channels,
 		Enabled:                   vals[SettingPaymentEnabled] == "true",
 		MinAmount:                 pcParseFloat(vals[SettingMinRechargeAmount], 1),
 		MaxAmount:                 pcParseFloat(vals[SettingMaxRechargeAmount], 0),
@@ -385,6 +410,16 @@ func (s *PaymentConfigService) UpdatePaymentConfig(ctx context.Context, req Upda
 			return infraerrors.BadRequest("INVALID_RECHARGE_CURRENCY", "expected a three-letter ISO 4217 payment currency")
 		}
 		m[SettingBalanceRechargeCurrency] = code
+	}
+	if req.TextVoucherChannels != nil {
+		seen := make(map[string]bool)
+		for _, channel := range req.TextVoucherChannels {
+			if (channel != "creem" && channel != "waffo") || seen[channel] {
+				return infraerrors.BadRequest("INVALID_TEXT_VOUCHER_CHANNELS", "expected distinct Creem or Waffo channels")
+			}
+			seen[channel] = true
+		}
+		m[SettingTextVoucherChannels] = strings.Join(req.TextVoucherChannels, ",")
 	}
 	if req.Enabled != nil {
 		m[SettingPaymentEnabled] = formatBoolOrEmpty(req.Enabled)

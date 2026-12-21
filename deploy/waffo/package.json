@@ -1,0 +1,11 @@
+{
+  "name": "sub2api-waffo",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@waffo/pancake-ts": "0.28.0"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

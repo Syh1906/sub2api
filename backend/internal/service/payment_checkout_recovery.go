@@ -123,6 +123,9 @@ func (s *PaymentService) checkoutForOrder(ctx context.Context, order *dbent.Paym
 			if saved.OrderID != order.ID {
 				return nil, fmt.Errorf("checkout order mismatch")
 			}
+			if order.PaymentType == "waffo" && order.OrderType == TextVoucherOrder {
+				return s.resumeWaffo(ctx, order, &saved)
+			}
 			return s.withOrderStripeKey(ctx, order, &saved)
 		}
 		return nil, infraerrors.Conflict("CHECKOUT_UNAVAILABLE", "checkout session cannot be restored")

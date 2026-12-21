@@ -19,7 +19,7 @@
 
 ## 分组模型定价与同一时段的官方参考价
 
-本项基于 v0.2.22-fork.17，分组定价接口版本为 1。沿用现有分组 `model_pricing` JSON，无需数据库迁移。先升级全部计费和展示实例，旧版无法识别 `group_rule`。
+v0.2.22-fork.18 引入分组定价接口，接口版本为 1。沿用现有分组 `model_pricing` JSON，无需数据库迁移。先升级全部计费和展示实例，旧版无法识别 `group_rule`。
 
 - 管理员通过 `GET /api/v1/admin/groups/:id/pricing` 获取 `rule_version: 1` 和关联渠道的对外型号。查价接口 `GET /api/v1/admin/channels/model-reference-price?model=…` 保留原始目录参考 `reference`，另返回可跟随报价 `official`。
 - 分组创建和更新支持单一精确型号的 `group_rule.kind`。跟随官方价使用 `official`。支持的 DeepSeek 型号使用内置峰谷单价和 2026、2027 年节假日日历，后续日期和厂商改价需更新[报价来源](../backend/internal/service/official_quote.go)。其他型号使用有厂商链接的同名目录价。缺少来源时拒绝新增，已有规则保留上次保存的单价。
@@ -30,9 +30,21 @@
 - 模型广场按组返回 `quote_valid_ms`，表示本次报价最多可复用的毫秒数。客户端按最早期限重新取价。秒级时段、订阅高峰以及时区偏移变化都可能提前结束有效期。
 - [计费测试](../backend/internal/service/group_pricing_rule_test.go)覆盖目录更新、时段边界、节假日、阶梯、免费档、出图数量、型号映射及两条网关计费路径。[接口测试](../backend/internal/handler/admin/channel_handler_test.go)覆盖分组型号隔离及报价来源。未验证实际账户扣费。
 
+## Waffo Pancake 一次性积分商品
+
+v0.2.22-fork.18 的账户服务支持 Waffo 和 Creem 两个积分购买渠道。Waffo 另需从同一版本的 `deploy/waffo/` 构建 SDK 服务。从 fork.17 升级沿用现有订单、兑换码和退款冻结记录，无需数据库迁移。
+
+- 管理员用 `PUT /api/v1/admin/payment/config` 更新 `text_voucher_channels`。允许 `["creem"]`、`["waffo"]`、两个渠道或空数组。省略字段保留原配置，`null`、重复渠道和未知渠道会使整次更新失败。升级后首次选择前不开放新购，已有商户也需明确选择。原有支付总开关 `enabled` 仍然有效。
+- Waffo 创建收银会话时需剩余至少 60 秒。将订单超时设为至少 2 分钟，并在对应店铺和环境为本站订阅 `order.completed` 的 HTTP 通知。超时设为 1 分钟、查询不到付款通知或通知环境与 `WAFFO_MODE` 不一致时，报价排除 Waffo，直接提交 Waffo 新购也不会生成订单。Creem 独立可用。
+- 配置 [Waffo 服务](../deploy/waffo/compose.yaml) 或 Creem 后，`GET /api/v1/payment/text-offers` 在各档 `payment_types` 中返回已开放且可用的渠道，`payment_type` 兼容只识别一个渠道的客户端。新订单提交 `order_type=text_voucher` 和所选 `payment_type`。支持 10、20、50、100 美元。关闭单个渠道只停止该渠道的新购，原单继续按原渠道续付、接收通知和退款。
+- 从仓库根目录运行 `docker build -t sub2api-waffo:local deploy/waffo`，设置 `WAFFO_IMAGE=sub2api-waffo:local`、`WAFFO_MODE`（`test` 或 `prod`）和 `WAFFO_ENV_FILE`。该文件只提供给 [SDK 服务](../deploy/waffo/server.mjs)，按行配置 `WAFFO_MERCHANT_ID`、`WAFFO_STORE_ID`、单行 `WAFFO_PRIVATE_KEY` 和 `WAFFO_PRODUCT_10` 等各档商品 ID。以覆盖文件方式加载 Compose 配置。账户服务需有固定的付款恢复密钥，双方通过专用套接字通信。账户服务独立启动。报价和创建收银会话时重新查询商品，改价或下架的档位停止新购。
+- [付款核对](../backend/internal/service/waffo.go)接收 `POST /api/v1/payment/webhook/waffo`。订阅 `order.completed`、`refund.succeeded` 和 `refund.failed`。验签后[查询原交易](../deploy/waffo/merchant.mjs)，核对环境、店铺、交易、商品、币种及金额。通知未提供金额时按原交易核实，发生冲突时暂停处理。收银链接加密保存，买家登录凭证先到期时只为原买家续签原会话。确认未发出的建单请求可重试，结果未知时等待通知或到期。退款期从成功付款记录的创建时间起算。
+- 站内确认退款后返回 `waffo_dashboard_required`，运营人员在 Waffo 后台办理全额退款。成功通知或主动查单确认全退后结清。金额有差异时保留冻结，等待核账。
+- [SDK 测试](../deploy/waffo/merchant.test.mjs)覆盖金额单位、签名拒绝、商品状态和退款金额。[数据库用例](../backend/internal/payment/integration/text_waffo_test.go)使用模拟商户响应检查原单恢复、凭证续签、发码、兑换、退款失败解冻和主动查询全额退款。部署前仍需验证真实签名投递与商户全额退款。
+
 ## 全站余额充值币种
 
-本功能已进入源码，尚未发布配套镜像。部署含此功能的版本后，管理员通过 `PUT /api/v1/admin/payment/config` 写入 `balance_recharge_currency`，例如 `USD`。配置使用现有支付设置存储，无需新增数据库迁移。首次配置前暂停创建余额充值订单。充值页通过 `GET /api/v1/payment/checkout-info` 读取该字段，并只展示以同一币种结算的支付方式。管理员切换币种前应先准备相应收款渠道。
+从 v0.2.22-fork.12 起，管理员通过 `PUT /api/v1/admin/payment/config` 写入 `balance_recharge_currency`，例如 `USD`。配置使用现有支付设置存储，无需新增数据库迁移。首次配置前暂停创建余额充值订单。充值页通过 `GET /api/v1/payment/checkout-info` 读取该字段，并只展示以同一币种结算的支付方式。管理员切换币种前应先准备相应收款渠道。
 
 新余额订单按配置核对支付方式和最终使用的收款渠道。客户端可随请求提交已展示的 `expected_recharge_currency`。该值与配置不一致，或同一支付方式在落单前出现混合币种时，返回 HTTP 409 和 `RECHARGE_CURRENCY_CHANGED`。请重新读取报价并确认金额。已创建订单按原单继续，订阅和独立商品沿用各自的结算规则。[配置读写](../backend/internal/service/payment_config_service.go) · [订单校验](../backend/internal/service/payment_order.go) · [收款渠道测试](../backend/internal/service/payment_stripe_checkout_test.go)
 

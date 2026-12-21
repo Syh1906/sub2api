@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -45,24 +46,50 @@ func (c *creemClient) ready(n int) bool {
 }
 
 type TextOffer struct {
-	USD       int  `json:"usd"`
-	Points    int  `json:"points"`
-	Available bool `json:"available"`
+	PaymentTypes []string `json:"payment_types"`
+	PaymentType  string   `json:"payment_type"`
+	USD          int      `json:"usd"`
+	Points       int      `json:"points"`
+	Available    bool     `json:"available"`
 }
 
 func (s *PaymentService) TextOffers(ctx context.Context) ([]TextOffer, error) {
-	c := s.creemClient()
-	enabled := false
-	if c.base != "" && c.key != "" && c.webhook != "" {
-		cfg, err := s.configService.GetPaymentConfig(ctx)
-		if err != nil {
-			return nil, err
-		}
-		enabled = cfg.Enabled
+	cfg, err := s.configService.GetPaymentConfig(ctx)
+	if err != nil {
+		return nil, err
 	}
 	offers := make([]TextOffer, 0, len(textTiers))
 	for _, n := range textTiers {
-		offers = append(offers, TextOffer{n, n, enabled && c.ready(n)})
+		offers = append(offers, TextOffer{USD: n, Points: n, PaymentTypes: []string{}})
+	}
+	if !cfg.Enabled {
+		return offers, nil
+	}
+	var unavailable error
+	available := false
+	for _, channel := range cfg.TextVoucherChannels {
+		if !cfg.supportsTextCheckoutWindow(channel) {
+			continue
+		}
+		catalog, err := s.textCatalogFor(ctx, channel)
+		if err != nil {
+			slog.Warn("payment catalog unavailable", "channel", channel, "error", err)
+			unavailable = err
+			continue
+		}
+		for i, n := range textTiers {
+			if catalog.Products[n] == "" {
+				continue
+			}
+			offer := &offers[i]
+			offer.PaymentTypes = append(offer.PaymentTypes, channel)
+			offer.PaymentType = offer.PaymentTypes[0]
+			offer.Available = true
+			available = true
+		}
+	}
+	if !available && unavailable != nil {
+		return nil, unavailable
 	}
 	return offers, nil
 }

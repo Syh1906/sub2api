@@ -18,7 +18,7 @@ import (
 // TextCheckoutState describes a missing link without publishing the private checkout snapshot.
 // Missing state on an older order cannot prove that the merchant request was never sent.
 func TextCheckoutState(o *dbent.PaymentOrder) string {
-	if o.OrderType != TextVoucherOrder || o.Status != OrderStatusPending || o.PayURL != nil {
+	if o.OrderType != TextVoucherOrder || o.Status != OrderStatusPending || o.PayURL != nil || o.CheckoutCiphertext != nil {
 		return ""
 	}
 	switch o.ProviderSnapshot["checkout_phase"] {
@@ -59,18 +59,25 @@ func (s *PaymentService) startTextCheckout(ctx context.Context, o *dbent.Payment
 	if TextCheckoutState(o) != "ready" || !o.ExpiresAt.After(time.Now()) {
 		return s.checkoutForOrder(ctx, o)
 	}
-	c := s.creemClient()
-	product, _ := o.ProviderSnapshot["product"].(string)
-	ret, _ := o.ProviderSnapshot["return_url"].(string)
-	if ret == "" || !c.ready(int(o.Amount)) || product != c.products[int(o.Amount)] || o.ProviderSnapshot["mode"] != c.mode {
-		return nil, infraerrors.Conflict("TEXT_OFFER_UNAVAILABLE", "original checkout product is unavailable")
-	}
 	cfg, err := s.configService.GetPaymentConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if !cfg.Enabled {
 		return nil, infraerrors.Forbidden("PAYMENT_DISABLED", "payment system is disabled")
+	}
+	// 单渠道开关只限制新购。已有订单继续核对原商户和商品。
+	c, err := s.textCatalogFor(ctx, o.PaymentType)
+	if err != nil {
+		return nil, err
+	}
+	product, _ := o.ProviderSnapshot["product"].(string)
+	ret, _ := o.ProviderSnapshot["return_url"].(string)
+	if ret == "" || product == "" || product != c.Products[int(o.Amount)] || o.ProviderSnapshot["mode"] != c.Mode || (c.Provider == "waffo" && o.ProviderSnapshot["store"] != c.Store) {
+		return nil, infraerrors.Conflict("TEXT_OFFER_UNAVAILABLE", "original checkout product is unavailable")
+	}
+	if o.PaymentType == "waffo" && time.Until(o.ExpiresAt) < time.Minute {
+		return nil, infraerrors.Conflict("CHECKOUT_UNAVAILABLE", "checkout window is too short")
 	}
 	// ret was validated and stripped of all query parameters before order creation.
 	success := ret + "?local_order_id=" + strconv.FormatInt(o.ID, 10)
@@ -86,18 +93,17 @@ func (s *PaymentService) startTextCheckout(ctx context.Context, o *dbent.Payment
 	if n == 0 {
 		return s.ResumeCheckout(ctx, o.ID, o.UserID)
 	}
-	hosted, callErr := c.checkout(ctx, product, o.OutTradeNo, success)
+	if o.PaymentType == "waffo" {
+		return s.startWaffo(ctx, o, success)
+	}
+	hosted, callErr := s.creemClient().checkout(ctx, product, o.OutTradeNo, success)
 	// If the browser disconnects after dispatch, we still have the response and can
 	// preserve it for another device. A process loss is resolved by merchant lookup.
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if callErr != nil {
 		if creemRequestRejected(callErr) || creemRequestNotSent(callErr) {
-			snapshot["checkout_phase"] = "ready"
-			if _, err := s.entClient.PaymentOrder.Update().Where(paymentorder.ID(o.ID), paymentorder.StatusEQ(OrderStatusPending), paymentorder.PayURLIsNil(), paymentorder.PaymentTradeNoEQ("")).SetProviderSnapshot(snapshot).Save(saveCtx); err != nil {
-				return nil, err
-			}
-			return nil, infraerrors.New(502, "CHECKOUT_REJECTED", "checkout did not start; retry the original order")
+			return s.retryableTextCheckout(saveCtx, o)
 		}
 		// Without a checkout ID Creem cannot search by our request_id. Never resend.
 		return s.ResumeCheckout(saveCtx, o.ID, o.UserID)
@@ -106,6 +112,21 @@ func (s *PaymentService) startTextCheckout(ctx context.Context, o *dbent.Payment
 		return nil, err
 	}
 	return s.ResumeCheckout(saveCtx, o.ID, o.UserID)
+}
+
+// 仅在确认商户未建单后允许原单重试。网络中断且结果未知时保持待核对状态。
+func (s *PaymentService) retryableTextCheckout(ctx context.Context, o *dbent.PaymentOrder) (*CreateOrderResponse, error) {
+	o.ProviderSnapshot["checkout_phase"] = "ready"
+	n, err := s.entClient.PaymentOrder.Update().Where(paymentorder.ID(o.ID), paymentorder.StatusEQ(OrderStatusPending),
+		paymentorder.PayURLIsNil(), paymentorder.CheckoutCiphertextIsNil(), paymentorder.PaymentTradeNoEQ("")).
+		SetProviderSnapshot(o.ProviderSnapshot).Save(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 {
+		return s.ResumeCheckout(ctx, o.ID, o.UserID)
+	}
+	return nil, infraerrors.New(502, "CHECKOUT_REJECTED", "checkout did not start; retry the original order")
 }
 
 type creemCheckoutLookup struct {
@@ -216,7 +237,7 @@ func (s *PaymentService) ReconcileTextCheckout(ctx context.Context, id int64, ch
 
 func (s *PaymentService) readOriginalTextCheckout(ctx context.Context, o *dbent.PaymentOrder, checkoutID string) (*creemCheckoutLookup, error) {
 	c := s.creemClient()
-	if c.mode != o.ProviderSnapshot["mode"] {
+	if o.PaymentType != "creem" || c.mode != o.ProviderSnapshot["mode"] {
 		return nil, infraerrors.Conflict("CREEM_UNAVAILABLE", "wrong merchant environment")
 	}
 	var remote creemCheckoutLookup

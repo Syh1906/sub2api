@@ -1,0 +1,29 @@
+services:
+  sub2api:
+    environment:
+      WAFFO_MODE: ${WAFFO_MODE:?set test or prod}
+      WAFFO_SOCKET: /run/waffo/merchant.sock
+    volumes:
+      - waffo_socket:/run/waffo:ro
+
+  waffo:
+    image: ${WAFFO_IMAGE:?build the merchant adapter first}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    env_file:
+      - path: ${WAFFO_ENV_FILE:?provide a protected merchant environment file}
+        format: raw
+    environment:
+      WAFFO_MODE: ${WAFFO_MODE:?set test or prod}
+    volumes:
+      - waffo_socket:/run/waffo
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('node:http').request({socketPath:'/run/waffo/merchant.sock',path:'/health',method:'POST'},r=>process.exit(r.statusCode===200?0:1)).end()"]
+      interval: 15s
+      timeout: 4s
+      retries: 3
+
+volumes:
+  waffo_socket: {}
