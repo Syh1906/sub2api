@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 // PlazaOfficialPricing 模型广场展示用的官方参考价（USD per token），与计费同源：
@@ -52,6 +53,8 @@ type PlazaGroup struct {
 	PeakStart             string
 	PeakEnd               string
 	PeakRateMultiplier    float64
+	PeakFactor            float64
+	QuoteValidMS          int64
 	IsExclusive           bool
 	// 图片按次实付倍率：ImageRateIndependent 为 true 时，图片计费模型的实付
 	// = 档位价 × ImageRateMultiplier，不乘分组/用户专属倍率（与计费口径一致）。
@@ -108,6 +111,10 @@ func NewModelPlazaService(
 //
 // 可见性过滤（专属分组）不在此层做，由 handler 按登录态裁剪。
 func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error) {
+	return s.listGroupsAt(ctx, time.Now())
+}
+
+func (s *ModelPlazaService) listGroupsAt(ctx context.Context, now time.Time) ([]PlazaGroup, error) {
 	channels, err := s.channelRepo.ListAll(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list channels: %w", err)
@@ -140,6 +147,7 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			PeakStart:                 g.PeakStart,
 			PeakEnd:                   g.PeakEnd,
 			PeakRateMultiplier:        g.PeakRateMultiplier,
+			PeakFactor:                g.PeakMultiplierAt(now),
 			IsExclusive:               g.IsExclusive,
 			ImageRateIndependent:      g.ImageRateIndependent,
 			ImageRateMultiplier:       g.ImageRateMultiplier,
@@ -217,11 +225,38 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			return pg.Models[i].Platform < pg.Models[j].Platform
 		})
 		g := groupEnt[gid]
-		for j := range pg.Models {
-			s.fillDisplayPricing(ctx, &pg.Models[j], g)
-			pg.Models[j].VendorReference = s.pricingService.VendorReference(pg.Models[j].Name)
-			pg.Models[j].OfficialPricing = s.lookupOfficialPricing(ctx, pg.Models[j].Name, officialMemo)
+		// 厂商峰谷价按整点切换。分组高峰精确到分钟，自定义时段还可能在分钟内切换。
+		deadline := now.Truncate(time.Hour).Add(time.Hour)
+		if g.PeakRateEnabled {
+			deadline = now.Truncate(time.Minute).Add(time.Minute)
 		}
+		for k := range g.ModelPricing {
+			rule := g.ModelPricing[k].GroupRule
+			if rule == nil || len(rule.Periods) == 0 {
+				continue
+			}
+			for _, p := range rule.Periods {
+				deadline = nextPriceBoundary(now, deadline, rule.Timezone, p.Start, p.End)
+			}
+		}
+		for j := range pg.Models {
+			m := &pg.Models[j]
+			s.fillDisplayPricingAt(ctx, m, g, now)
+			if schedule := m.TimePricing; schedule != nil {
+				for _, p := range schedule.Periods {
+					deadline = nextPriceBoundary(now, deadline, schedule.Timezone, p.StartTime, p.EndTime)
+				}
+			}
+			if isScheduledDeepSeek(m.Name) {
+				v := s.pricingService.officialQuoteAt(m.Name, now).current()
+				m.VendorReference = v
+				m.OfficialPricing = &PlazaOfficialPricing{InputPrice: v.Input, OutputPrice: v.Output, CacheReadPrice: v.CacheRead}
+				continue
+			}
+			m.VendorReference = s.pricingService.VendorReference(m.Name)
+			m.OfficialPricing = s.lookupOfficialPricing(ctx, m.Name, officialMemo)
+		}
+		pg.QuoteValidMS = deadline.Sub(now).Milliseconds()
 		out = append(out, *pg)
 	}
 
@@ -234,12 +269,58 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	return out, nil
 }
 
+// 不公开管理员时段价表，只传本次报价距下一次可能变价的时间。
+func nextPriceBoundary(now, deadline time.Time, zone, start, end string) time.Time {
+	location, err := loadChannelTimePricingLocation(zone)
+	if err != nil {
+		return deadline
+	}
+	local := now.In(location)
+	if _, change := local.ZoneBounds(); change.After(now) && change.Before(deadline) {
+		deadline = change
+	}
+	for _, clock := range []string{start, end} {
+		second, err := parseChannelTime(clock, false)
+		if err != nil {
+			continue
+		}
+		delta := second - (local.Hour()*3600 + local.Minute()*60 + local.Second())
+		if delta <= 0 {
+			delta += 24 * 3600
+		}
+		next := now.Truncate(time.Second).Add(time.Duration(delta) * time.Second)
+		if next.Before(deadline) {
+			deadline = next
+		}
+	}
+	return deadline
+}
+
 // fillDisplayPricing 把模型的展示定价换成实收口径：
 // token 模型取计费阶梯表（单价与档位均由真实计费函数得出），
 // 图片/按次模型（或阶梯表不可用时）沿用渠道定价与分组图片档位价。
 func (s *ModelPlazaService) fillDisplayPricing(ctx context.Context, m *PlazaModel, g *Group) {
+	s.fillDisplayPricingAt(ctx, m, g, time.Now())
+}
+
+func (s *ModelPlazaService) fillDisplayPricingAt(ctx context.Context, m *PlazaModel, g *Group, now time.Time) {
 	if groupPricing := matchGroupModelPricing(g, m.Name); groupPricing != nil {
 		m.Pricing = groupPricing
+		if rule := groupPricing.GroupRule; rule != nil && rule.Kind != "official" {
+			if period := rule.at(now); period != nil {
+				m.Pricing.InputPrice, m.Pricing.OutputPrice, m.Pricing.CacheReadPrice = period.Prices.InputPrice, period.Prices.OutputPrice, period.Prices.CacheReadPrice
+				m.Pricing.PerRequestPrice = period.Prices.PerRequestPrice
+				m.Pricing.Intervals = period.Resolutions
+			}
+			m.Pricing.GroupRule = nil
+			if rule.Kind == "resolution" {
+				m.Pricing.Intervals = groupResolutionTiers(m.Pricing.Intervals)
+			}
+			if len(m.Pricing.Intervals) > 0 && rule.Kind == "context" {
+				m.LongContextBasis = ContextPricingBasisWholeRequest
+			}
+			return
+		}
 		// 分组模型级固定价就是实收价，不能再被分组图片兜底档位覆盖。
 		// 否则模型广场会显示 image_price_1k/2k/4k，而实际按 model_pricing 扣费。
 		if groupPricing.BillingMode == BillingModeImage || groupPricing.BillingMode == BillingModePerRequest {
@@ -248,9 +329,10 @@ func (s *ModelPlazaService) fillDisplayPricing(ctx context.Context, m *PlazaMode
 	}
 	if s.billingService != nil && s.resolver != nil {
 		sched, err := s.billingService.ResolveContextPricingSchedule(ctx, s.resolver, ContextPricingScheduleInput{
-			Model:    m.Name,
-			Group:    g,
-			Platform: m.Platform,
+			Model:     m.Name,
+			PricingAt: now,
+			Group:     g,
+			Platform:  m.Platform,
 		})
 		if err == nil && sched != nil && len(sched.Tiers) > 0 {
 			m.Pricing = plazaPricingFromSchedule(m.Pricing, sched)

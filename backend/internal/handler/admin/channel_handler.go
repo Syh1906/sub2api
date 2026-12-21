@@ -648,7 +648,35 @@ func (h *ChannelHandler) GetVendorReferencePrice(c *gin.Context) {
 		response.ErrorFrom(c, infraerrors.BadRequest("MISSING_PARAMETER", "model parameter is required"))
 		return
 	}
-	response.Success(c, gin.H{"reference": h.pricingService.VendorReference(name)})
+	response.Success(c, gin.H{"reference": h.pricingService.VendorReference(name), "official": h.pricingService.OfficialQuote(name)})
+}
+
+// GetGroupPricingModels 只列出分组已关联渠道的对外型号，不返回路由或上游资料。
+func (h *ChannelHandler) GetGroupPricingModels(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid group ID")
+		return
+	}
+	ctx := c.Request.Context()
+	channel, err := h.channelService.GetChannelForGroup(ctx, id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	platform := h.channelService.GetGroupPlatform(ctx, id)
+	type entry struct {
+		Name         string `json:"name"`
+		Platform     string `json:"platform"`
+		ChannelPrice bool   `json:"channel_price"`
+	}
+	models := []entry{}
+	for _, m := range channel.SupportedModels() {
+		if platform == service.PlatformComposite || platform == m.Platform {
+			models = append(models, entry{m.Name, m.Platform, m.Pricing != nil})
+		}
+	}
+	response.Success(c, gin.H{"rule_version": 1, "models": models})
 }
 
 // platformLiteLLMProvider maps a channel platform name to the corresponding

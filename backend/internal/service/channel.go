@@ -88,6 +88,7 @@ type AccountStatsPricingRule struct {
 
 // ChannelModelPricing 渠道模型定价条目
 type ChannelModelPricing struct {
+	GroupRule                  *GroupPriceRule     `json:"group_rule,omitempty"`
 	ID                         int64               `json:"id,omitempty"`
 	ChannelID                  int64               `json:"channel_id,omitempty"`
 	Platform                   string              `json:"platform"` // 所属平台（anthropic/openai/gemini/...）
@@ -214,6 +215,14 @@ func (p *ChannelModelPricing) GetTierByLabel(label string) *PricingInterval {
 // Clone 返回 ChannelModelPricing 的拷贝（切片和映射独立，价格指针字段共享，调用方只读安全）
 func (p ChannelModelPricing) Clone() ChannelModelPricing {
 	cp := p
+	if p.GroupRule != nil {
+		rule := *p.GroupRule
+		rule.Periods = append([]GroupPricePeriod(nil), rule.Periods...)
+		for i := range rule.Periods {
+			rule.Periods[i].Resolutions = append([]PricingInterval(nil), rule.Periods[i].Resolutions...)
+		}
+		cp.GroupRule = &rule
+	}
 	cp.ReasoningEffortMultipliers = maps.Clone(p.ReasoningEffortMultipliers)
 	if p.Models != nil {
 		cp.Models = make([]string, len(p.Models))

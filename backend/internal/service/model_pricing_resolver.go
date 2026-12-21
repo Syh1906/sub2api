@@ -72,7 +72,12 @@ type PricingInput struct {
 func (r *ModelPricingResolver) Resolve(ctx context.Context, input PricingInput) *ResolvedPricing {
 	longContextPricingEnabled := input.Group == nil || input.Group.LongContextPricingEnabled
 	if groupPricing := matchGroupModelPricing(input.Group, input.Model); groupPricing != nil {
-		// Group token cards only override the first-tier / flat rates.
+		if rule := groupPricing.GroupRule; rule != nil {
+			resolved := r.resolveConfiguredPricing(groupPricing, input.Model, PricingSourceGroup)
+			resolved.longContextPricingEnabled = rule.Kind == "context" || rule.Kind == "official"
+			return resolved
+		}
+		// Legacy group token cards only override the first-tier / flat rates.
 		// Long-context ladders come from official presets, gated by the checkbox.
 		if groupPricing.BillingMode == "" || groupPricing.BillingMode == BillingModeToken {
 			stripped := groupPricing.Clone()
@@ -279,6 +284,9 @@ func applyChannelImagePriceOverrides(chPricing *ChannelModelPricing, pricing *Mo
 // applyRequestTierOverrides 应用按次/图片模式的渠道覆盖
 func (r *ModelPricingResolver) applyRequestTierOverrides(chPricing *ChannelModelPricing, resolved *ResolvedPricing) {
 	resolved.RequestTiers = filterValidIntervals(chPricing.Intervals)
+	if resolved.Source == PricingSourceGroup && chPricing.GroupRule != nil && chPricing.GroupRule.Kind == "resolution" {
+		resolved.RequestTiers = groupResolutionTiers(resolved.RequestTiers)
+	}
 	if chPricing.PerRequestPrice != nil {
 		resolved.DefaultPerRequestPrice = *chPricing.PerRequestPrice
 	}

@@ -268,7 +268,10 @@ func (s *OpenAIGatewayService) nativeProtocolPricing(ctx context.Context, apiKey
 		model = req.Model
 	case BillingModelSourceChannelMapped, "":
 		model = mapping.MappedModel
-		if model == "" {
+		public := compositeClientModel(ctx, req.Model)
+		if mapping.ToUsageFields(public, upstreamModel).hasRequestedGroupRule(apiKey) {
+			model = public
+		} else if model == "" {
 			model = req.Model
 		}
 	}

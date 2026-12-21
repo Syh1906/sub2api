@@ -40,6 +40,7 @@ export interface ChannelTimePricing {
 }
 
 export interface ChannelModelPricing {
+  group_rule?: { kind: string; [key: string]: unknown } | null
   id?: number
   platform: string
   models: string[]

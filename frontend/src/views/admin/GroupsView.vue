@@ -3182,6 +3182,9 @@
             <span><span class="block text-sm text-gray-700 dark:text-gray-300">{{ t("admin.groups.modelPricing.longContext") }}</span><span class="block text-xs text-gray-500">{{ t("admin.groups.modelPricing.longContextHint") }}</span></span>
           </label>
           <div class="mt-3 space-y-2">
+            <p v-if="ruleModels.length" class="text-sm text-gray-500 dark:text-gray-400">
+              {{ t("admin.groups.modelPricing.readOnlyRules", { models: ruleModels.join(", ") }) }}
+            </p>
             <PricingEntryCard v-for="(entry, index) in editForm.model_pricing" :key="index" :entry="entry" :platform="editForm.platform" hide-token-intervals @update="editForm.model_pricing[index] = $event" @remove="editForm.model_pricing.splice(index, 1)" />
           </div>
         </div>
@@ -4461,8 +4464,8 @@ const addGroupPricing = (entries: PricingFormEntry[]) =>
 const groupPricingFromAPI = (
   pricing: ChannelModelPricing[] | undefined,
 ): PricingFormEntry[] =>
-  (pricing || []).map((entry) => ({
-    models: entry.models || [],
+  (pricing || []).filter((entry) => !entry.group_rule).map((entry) => ({
+    models: [...entry.models],
     billing_mode: entry.billing_mode || "token",
     input_price: perTokenToMTok(entry.input_price),
     output_price: perTokenToMTok(entry.output_price),
@@ -4897,6 +4900,18 @@ const showSortModal = ref(false);
 const submitting = ref(false);
 const sortSubmitting = ref(false);
 const editingGroup = ref<AdminGroup | null>(null);
+const ruleEntries = computed(() =>
+  (editingGroup.value?.model_pricing ?? []).filter((entry) => entry.group_rule),
+);
+const ruleModels = computed(() => ruleEntries.value.flatMap((entry) => entry.models));
+
+// 分组更新会整体替换价格数组。仅编辑倍率等字段时省略此项，编辑基础价时保留规则原文。
+function editedModelPricing(group: AdminGroup) {
+  const entries = groupPricingToAPI(editForm.model_pricing, editForm.platform);
+  const original = groupPricingToAPI(groupPricingFromAPI(group.model_pricing), group.platform);
+  if (JSON.stringify(entries) === JSON.stringify(original)) return undefined;
+  return [...ruleEntries.value, ...entries];
+}
 const deletingGroup = ref<AdminGroup | null>(null);
 const duplicatingGroupIds = reactive(new Set<number>());
 const showRateMultipliersModal = ref(false);
@@ -6357,10 +6372,7 @@ const handleUpdateGroup = async () => {
         editForm.platform,
         editForm.free_openai_fast,
       ),
-      model_pricing: groupPricingToAPI(
-        editForm.model_pricing,
-        editForm.platform,
-      ),
+      model_pricing: editedModelPricing(editingGroup.value),
       daily_limit_usd: normalizeOptionalLimit(
         editForm.daily_limit_usd as number | string | null,
       ),

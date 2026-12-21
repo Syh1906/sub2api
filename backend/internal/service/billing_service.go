@@ -279,6 +279,7 @@ var ErrModelPricingUnavailable = errors.New("pricing not found")
 // 高峰价 = 2× 低谷价；高峰时段 01:00–04:00 与 06:00–10:00 UTC（仅工作日），
 // 北京时间周六/周日全天低谷。时段判定见 deepseekPeakMultiplierAt。
 const (
+	deepSeekPeakFactor              = 2.0
 	deepseekFlashOffPeakInputPrice  = 1.5e-7  // $0.15 per MTok (cache miss)
 	deepseekFlashOffPeakOutputPrice = 6.0e-7  // $0.60 per MTok
 	deepseekFlashOffPeakCacheRead   = 3e-9    // $0.003 per MTok (cache hit)
@@ -300,16 +301,19 @@ func isDeepSeekModel(model string) bool {
 // deepseekPeakMultiplierAt 返回指定时刻的 DeepSeek 官方峰谷定价因子。
 // 官方口径（2026-08-23 起生效）：高峰价 = 2× 低谷价；高峰时段为
 // 01:00–04:00 与 06:00–10:00 UTC（半开区间），仅工作日；
-// 周末（北京时间周六/周日）全天低谷。北京时间用固定 +8 偏移（无夏令时）。
+// 北京时间周末和中国法定节假日全天低谷。北京时间用固定 +8 偏移（无夏令时）。
 func deepseekPeakMultiplierAt(now time.Time) float64 {
 	beijing := now.In(time.FixedZone("Asia/Shanghai", 8*3600))
+	if deepSeekHoliday(beijing) {
+		return 1
+	}
 	switch beijing.Weekday() {
 	case time.Saturday, time.Sunday:
 		return 1.0
 	}
 	switch h := now.UTC().Hour(); {
 	case h >= 1 && h < 4, h >= 6 && h < 10:
-		return 2.0
+		return deepSeekPeakFactor
 	}
 	return 1.0
 }
@@ -1679,7 +1683,7 @@ type CostInput struct {
 	GroupID                   *int64 // 用于渠道定价查找
 	Group                     *Group
 	Tokens                    UsageTokens
-	RequestCount              int     // 按次计费时使用
+	RequestCount              int     // 按张计费时为实际出图数，文本响应为零
 	UsageUnits                float64 // 音频等连续计量单位（分钟/小时/百万字符）
 	SizeTier                  string  // 按次/图片模式的层级标签（"1K","2K","4K","HD" 等）
 	RateMultiplier            float64
@@ -1721,6 +1725,12 @@ func (s *BillingService) CalculateCostUnified(input CostInput) (*CostBreakdown, 
 		})
 	}
 
+	if resolved.Source == PricingSourceGroup && resolved.channelPricing != nil && resolved.channelPricing.GroupRule != nil {
+		if input.PricingAt.IsZero() {
+			input.PricingAt = timezone.Now()
+		}
+		resolved = input.Resolver.groupPricingAt(resolved, input.Model, input.PricingAt)
+	}
 	// 保存时强制 > 0；若仍有负数泄漏（缓存/迁移残留），按 0 处理避免按 1x 误扣。
 	if input.RateMultiplier < 0 {
 		input.RateMultiplier = 0
@@ -1799,6 +1809,9 @@ func (s *BillingService) calculateTokenCost(resolved *ResolvedPricing, input Cos
 
 	// 官方长上下文阶梯仅在无区间定价时应用（区间定价已包含上下文分层）。
 	applyLongCtx := len(resolved.Intervals) == 0 && contextTierPricingEnabled && !input.DisableModelLongContextPricing
+	if p := resolved.channelPricing; resolved.Source == PricingSourceGroup && p != nil && p.GroupRule != nil && p.GroupRule.Kind != "official" {
+		applyLongCtx = false
+	}
 
 	breakdown := s.computeTokenBreakdown(pricing, input.Tokens, input.RateMultiplier, input.ServiceTier, applyLongCtx)
 	applyCostBreakdownMultiplier(breakdown, resolvedChannelTimeMultiplier(resolved, input.PricingAt))
@@ -1998,6 +2011,16 @@ func normalizeCacheCreationBreakdown(tokens UsageTokens) (int, int) {
 
 // calculatePerRequestCost 按次/图片计费
 func (s *BillingService) calculatePerRequestCost(resolved *ResolvedPricing, input CostInput) (*CostBreakdown, error) {
+	if p := resolved.channelPricing; p != nil && resolved.Source == PricingSourceGroup && p.GroupRule != nil {
+		price := resolved.DefaultPerRequestPrice
+		if p.GroupRule.Kind == "resolution" {
+			price = input.Resolver.GetRequestTierPrice(resolved, NormalizeImageBillingTierOrDefault(input.SizeTier))
+		}
+		if resolved.Mode == BillingModeImage {
+			price *= float64(max(0, input.RequestCount))
+		}
+		return &CostBreakdown{TotalCost: price, ActualCost: price * input.RateMultiplier}, nil
+	}
 	units := input.UsageUnits
 	if units <= 0 {
 		count := input.RequestCount

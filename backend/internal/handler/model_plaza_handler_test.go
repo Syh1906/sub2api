@@ -117,7 +117,7 @@ func TestToModelPlazaGroupDTO_UserRateAndFieldWhitelist(t *testing.T) {
 	for _, key := range []string{
 		"id", "name", "description", "platform", "subscription_type",
 		"rate_multiplier", "user_rate_multiplier", "is_exclusive", "models",
-		"peak_rate_enabled", "peak_start", "peak_end", "peak_rate_multiplier",
+		"peak_rate_enabled", "peak_start", "peak_end", "peak_rate_multiplier", "peak_factor", "quote_valid_ms",
 		"image_rate_independent", "image_rate_multiplier", "long_context_pricing_enabled",
 		"video_rate_independent", "video_rate_multiplier",
 	} {

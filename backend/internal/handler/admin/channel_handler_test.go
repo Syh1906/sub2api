@@ -3,6 +3,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -638,6 +639,50 @@ func TestGetModelDefaultPricing_OmitsUnsupportedCache1hPrice(t *testing.T) {
 	require.Nil(t, body.Data.CacheWrite1hPrice)
 }
 
+type pricingCatalogRepo struct{ service.ChannelRepository }
+
+func (pricingCatalogRepo) ListAll(context.Context) ([]service.Channel, error) {
+	return []service.Channel{{
+		ID: 1, Status: service.StatusActive, GroupIDs: []int64{4},
+		ModelMapping: map[string]map[string]string{service.PlatformOpenAI: {"visible": "upstream"}, service.PlatformAnthropic: {"hidden": "other"}},
+		ModelPricing: []service.ChannelModelPricing{{Platform: service.PlatformOpenAI, Models: []string{"upstream"}, BillingMode: service.BillingModeToken, InputPrice: float64Ptr(.000001)}},
+	}}, nil
+}
+
+func (pricingCatalogRepo) GetGroupPlatforms(context.Context, []int64) (map[int64]string, error) {
+	return map[int64]string{4: service.PlatformOpenAI}, nil
+}
+
+func TestGroupPricingCatalogHTTP(t *testing.T) {
+	h := ChannelHandler{channelService: service.NewChannelService(pricingCatalogRepo{}, nil, nil, nil, nil)}
+	router := gin.New()
+	router.GET("/groups/:id/pricing", h.GetGroupPricingModels)
+	for _, id := range []string{"4", "0", "5"} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/groups/"+id+"/pricing", nil))
+		if id == "0" {
+			require.Equal(t, http.StatusBadRequest, w.Code)
+			continue
+		}
+		require.Equal(t, http.StatusOK, w.Code)
+		var body struct {
+			Data struct {
+				Version int              `json:"rule_version"`
+				Models  []map[string]any `json:"models"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		require.Equal(t, 1, body.Data.Version)
+		if id == "5" {
+			require.Empty(t, body.Data.Models)
+			continue
+		}
+		require.Contains(t, body.Data.Models, map[string]any{"name": "visible", "platform": "openai", "channel_price": true})
+		require.NotContains(t, w.Body.String(), "hidden")
+		require.NotContains(t, w.Body.String(), "input_price")
+	}
+}
+
 func TestVendorReferencePriceHTTP(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Pricing.DataDir = t.TempDir()
@@ -655,16 +700,21 @@ func TestVendorReferencePriceHTTP(t *testing.T) {
 		var result struct {
 			Data struct {
 				Reference *service.VendorPriceReference `json:"reference"`
+				Official  *service.OfficialQuote        `json:"official"`
 			} `json:"data"`
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
 		if name == "gpt-4.1" {
 			require.NotNil(t, result.Data.Reference)
+			require.NotNil(t, result.Data.Official)
+			require.Equal(t, *result.Data.Reference, result.Data.Official.Base)
+			require.Nil(t, result.Data.Official.Peak)
 			require.Equal(t, 0.000002, *result.Data.Reference.Input)
 			require.Equal(t, 0.0, *result.Data.Reference.ImageOutput)
 			require.Nil(t, result.Data.Reference.ImageInput)
 		} else {
 			require.Nil(t, result.Data.Reference)
+			require.Nil(t, result.Data.Official)
 		}
 	}
 }

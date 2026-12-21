@@ -46,7 +46,6 @@ func (s *BillingService) tokenCostInput(req TokenCostRequest, resolved *Resolved
 		Model:           req.Model,
 		Group:           req.Group,
 		Tokens:          req.Tokens,
-		RequestCount:    1,
 		RateMultiplier:  req.RateMultiplier,
 		PricingAt:       req.PricingAt,
 		ServiceTier:     req.ServiceTier,

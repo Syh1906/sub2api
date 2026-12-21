@@ -91,6 +91,8 @@ type modelPlazaGroup struct {
 	PeakStart             string   `json:"peak_start"`
 	PeakEnd               string   `json:"peak_end"`
 	PeakRateMultiplier    float64  `json:"peak_rate_multiplier"`
+	PeakFactor            float64  `json:"peak_factor"`
+	QuoteValidMS          int64    `json:"quote_valid_ms"`
 	IsExclusive           bool     `json:"is_exclusive"`
 	// 生图独立倍率：为 true 时图片计费模型的实付倍率取 ImageRateMultiplier，
 	// 不取分组/用户专属倍率。
@@ -228,6 +230,8 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 		PeakStart:                 g.PeakStart,
 		PeakEnd:                   g.PeakEnd,
 		PeakRateMultiplier:        g.PeakRateMultiplier,
+		PeakFactor:                g.PeakFactor,
+		QuoteValidMS:              g.QuoteValidMS,
 		IsExclusive:               g.IsExclusive,
 		ImageRateIndependent:      g.ImageRateIndependent,
 		ImageRateMultiplier:       g.ImageRateMultiplier,

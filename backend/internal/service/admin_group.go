@@ -413,7 +413,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	if normalizeCodexModelsManifestConfig(platform, input.CodexModelsManifestConfig).Enabled {
 		return nil, infraerrors.New(http.StatusBadRequest, "INVALID_CODEX_MODELS_MANIFEST_CONFIG", "codex models manifest config cannot be enabled at group creation; configure it after creation in the group editor")
 	}
-	modelPricing, err := normalizeGroupModelPricing(platform, input.ModelPricing)
+	modelPricing, err := s.prepareGroupPrices(platform, input.ModelPricing, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -819,7 +819,7 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		group.LongContextPricingEnabled = *input.LongContextPricingEnabled
 	}
 	if input.ModelPricing != nil {
-		modelPricing, normalizeErr := normalizeGroupModelPricing(group.Platform, *input.ModelPricing)
+		modelPricing, normalizeErr := s.prepareGroupPrices(group.Platform, *input.ModelPricing, group.ModelPricing)
 		if normalizeErr != nil {
 			return nil, normalizeErr
 		}
@@ -1192,6 +1192,11 @@ func normalizeGroupModelPricing(platform string, pricing []ChannelModelPricing) 
 		}
 		for j := range out[i].Models {
 			out[i].Models[j] = strings.TrimSpace(out[i].Models[j])
+		}
+		if out[i].GroupRule != nil {
+			if err := validateGroupRule(&out[i]); err != nil {
+				return nil, infraerrors.BadRequest("INVALID_GROUP_PRICE_RULE", err.Error())
+			}
 		}
 		if len(out[i].Models) == 0 {
 			return nil, infraerrors.New(http.StatusBadRequest, "GROUP_MODEL_PRICING_MODELS_REQUIRED", "group model pricing entry requires at least one model")

@@ -17,6 +17,19 @@
 
 本次只完成源码与Git历史同步，未构建、发布或部署，也未执行数据库迁移。同步内容含上游新增迁移源码，运行环境升级前仍需按实际版本验证迁移、接口和数据保留，不能把同步成功等同于业务验收。
 
+## 分组模型定价与同一时段的官方参考价
+
+本项基于 v0.2.22-fork.17，分组定价接口版本为 1。沿用现有分组 `model_pricing` JSON，无需数据库迁移。先升级全部计费和展示实例，旧版无法识别 `group_rule`。
+
+- 管理员通过 `GET /api/v1/admin/groups/:id/pricing` 获取 `rule_version: 1` 和关联渠道的对外型号。查价接口 `GET /api/v1/admin/channels/model-reference-price?model=…` 保留原始目录参考 `reference`，另返回可跟随报价 `official`。
+- 分组创建和更新支持单一精确型号的 `group_rule.kind`。跟随官方价使用 `official`。支持的 DeepSeek 型号使用内置峰谷单价和 2026、2027 年节假日日历，后续日期和厂商改价需更新[报价来源](../backend/internal/service/official_quote.go)。其他型号使用有厂商链接的同名目录价。缺少来源时拒绝新增，已有规则保留上次保存的单价。
+- 自定义规则支持按次或按张的固定价 `fixed`、分辨率价 `resolution`、按量价 `usage` 和上下文阶梯 `context`。分辨率未单列时使用 2K 价。超过上下文上限时整单进入下一档。可选时段按指定时区匹配，命中时使用该时段的单价或分辨率价格。旧记录沿用原有计费方式。
+- [分组校验与计算](../backend/internal/service/group_pricing_rule.go)与[模型广场](../backend/internal/service/model_plaza_service.go)共用当前有效价格。DeepSeek 官方参考价与默认价按同一时点取值，分组倍率只应用于客户费用。
+- 原生分组页将新规则列为只读。只改倍率时省略价格数组，编辑旧单价时保留新规则。默认渠道映射下，通用和 OpenAI 网关优先使用对外型号的精确分组规则。旧价格记录保留原有的型号选择顺序。
+- 分组详情与模型广场的 `peak_factor` 是按服务时区计算的当期订阅高峰因子，普通请求乘一次，图片按次或按张结算时不叠加。固定按请求收费时，普通请求与出图请求的数量单位相同，倍率可能不同。按张收费时，纯文字响应按零张计算。
+- 模型广场按组返回 `quote_valid_ms`，表示本次报价最多可复用的毫秒数。客户端按最早期限重新取价。秒级时段、订阅高峰以及时区偏移变化都可能提前结束有效期。
+- [计费测试](../backend/internal/service/group_pricing_rule_test.go)覆盖目录更新、时段边界、节假日、阶梯、免费档、出图数量、型号映射及两条网关计费路径。[接口测试](../backend/internal/handler/admin/channel_handler_test.go)覆盖分组型号隔离及报价来源。未验证实际账户扣费。
+
 ## 全站余额充值币种
 
 本功能已进入源码，尚未发布配套镜像。部署含此功能的版本后，管理员通过 `PUT /api/v1/admin/payment/config` 写入 `balance_recharge_currency`，例如 `USD`。配置使用现有支付设置存储，无需新增数据库迁移。首次配置前暂停创建余额充值订单。充值页通过 `GET /api/v1/payment/checkout-info` 读取该字段，并只展示以同一币种结算的支付方式。管理员切换币种前应先准备相应收款渠道。

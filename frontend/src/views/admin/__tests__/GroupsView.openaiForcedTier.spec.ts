@@ -246,6 +246,36 @@ describe("GroupsView OpenAI forced service tier", () => {
     updateGroup.mockResolvedValue({});
   });
 
+  it("只修改倍率时不提交定价，修改旧单价时保留完整规则", async () => {
+    const legacy = {
+      platform: "openai", models: ["legacy"], billing_mode: "token",
+      input_price: 0.000001, output_price: 0.000002, intervals: [],
+    };
+    const context = {
+      ...legacy, models: ["tiered"],
+      group_rule: { kind: "context", periods: [{start: "09:00", end: "12:00"}] },
+      intervals: [{ min_tokens: 0, max_tokens: 128000 }, { min_tokens: 128000, max_tokens: null }],
+    };
+    const group = { ...sourceGroup, model_pricing: [context, legacy] } as AdminGroup;
+    const wrapper = await openEditDialog(group);
+    await wrapper.get('#edit-group-form [data-tour="group-form-multiplier"]').setValue("0.3");
+    const payload = await submit(wrapper);
+    expect(payload.rate_multiplier).toBe(0.3);
+    expect(JSON.parse(JSON.stringify(payload))).not.toHaveProperty("model_pricing");
+    wrapper.unmount();
+
+    updateGroup.mockClear();
+    const other = await openEditDialog(group);
+    const cards = other.findAllComponents({ name: "PricingEntryCard" });
+    expect(cards).toHaveLength(1);
+    cards[0].vm.$emit("update", { ...cards[0].props("entry"), input_price: 5 });
+    const prices = (await submit(other)).model_pricing;
+    expect(prices).toHaveLength(2);
+    expect(prices).toContainEqual(context);
+    expect(prices.find((p: { models: string[] }) => p.models[0] === "legacy").input_price).toBeCloseTo(0.000005, 10);
+    other.unmount();
+  });
+
   it("shows both switches off for a group that follows the client", async () => {
     const wrapper = await openEditDialog(sourceGroup);
 

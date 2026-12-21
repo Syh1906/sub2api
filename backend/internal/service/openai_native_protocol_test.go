@@ -197,6 +197,27 @@ func TestNativeProtocolTruncatedStreamRetainsObservedUsage(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "upstream_error")
 }
 
+func TestNativeProtocolExactGroupPrice(t *testing.T) {
+	for _, endpoint := range []string{"/v1/completions", "/v1/moderations"} {
+		svc, account, key, req, c, _, upstream := nativeFixture(t, endpoint, `{"model":"alias","prompt":"hi","input":"hi"}`, "application/json", `{"usage":{"prompt_tokens":1000000,"completion_tokens":0}}`, false)
+		key.Group.ModelPricing[0].GroupRule = &GroupPriceRule{Kind: "fixed"}
+		mapping := ChannelMappingResult{Mapped: true, MappedModel: "deepseek-v4.1-flash", BillingModelSource: BillingModelSourceChannelMapped}
+		result, err := svc.ForwardNativeProtocol(t.Context(), c, account, req, key, mapping)
+		require.NoError(t, err)
+		require.Equal(t, mapping.MappedModel, gjson.GetBytes(upstream.lastBody, "model").String())
+		require.Equal(t, "alias", result.BillingModel)
+		require.NotNil(t, result.NativePricing)
+		cost, err := svc.calculateOpenAIRecordUsageCost(t.Context(), result, key, []string{mapping.MappedModel}, .3, 1, 1, 1, UsageTokens{InputTokens: 1000000}, "", nil, false, time.Now())
+		require.NoError(t, err)
+		require.InDelta(t, .075, cost.ActualCost, 1e-10)
+		ctx := WithCompositeRouteDecision(t.Context(), CompositeRouteDecision{Matched: true, PublicModel: "alias", UpstreamModel: "routed"})
+		req.Model = "routed"
+		model, _, err := svc.nativeProtocolPricing(ctx, key, req, mapping, "routed")
+		require.NoError(t, err)
+		require.Equal(t, "alias", model)
+	}
+}
+
 func TestNativeProtocolPricingSources(t *testing.T) {
 	svc, _, key, req, _, _, _ := nativeFixture(t, "/v1/completions", `{"model":"alias","prompt":"hello"}`, "application/json", `{}`, false)
 	price := 0.5
