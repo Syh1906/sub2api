@@ -323,7 +323,12 @@ func TestFollowClientProtocol_429And5xxNeverCooldownOrRetry_Only401And403Trigger
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(int(statusToReturn.Load()))
-		_, _ = w.Write([]byte(bodyToReturn.Load().(string)))
+		body, ok := bodyToReturn.Load().(string)
+		if !ok {
+			t.Error("expected a string response body")
+			return
+		}
+		_, _ = w.Write([]byte(body))
 	}))
 	defer upstream.Close()
 
