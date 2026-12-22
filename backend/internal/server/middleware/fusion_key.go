@@ -72,6 +72,22 @@ func resolveFusionKey(c *gin.Context, svc *service.APIKeyService, cfg *config.Co
 			continue
 		}
 		if !list {
+			if c.Request.Method == http.MethodPost && target.Key.Group.Platform == service.PlatformOpenAI {
+				var required string
+				switch path {
+				case "/v1/responses", "/responses":
+					required = "responses"
+				case "/v1/chat/completions", "/chat/completions":
+					required = "chat_completions"
+				case "/v1/messages", "/v1/messages/count_tokens":
+					if target.Key.Group.AllowMessagesDispatch {
+						required = "messages"
+					}
+				}
+				if required != "" && !slices.Contains(protocols, required) {
+					continue
+				}
+			}
 			return target.Key
 		}
 		if len(protocols) == 0 || !fusionIPAllowed(c, cfg, target.Key) {

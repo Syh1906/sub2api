@@ -362,12 +362,14 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	channelMonitorRunner := service.ProvideChannelMonitorRunner(channelMonitorService, settingService, channelMonitorQuotaFetcher)
 	channelMonitorV2Aggregator := service.ProvideChannelMonitorV2Aggregator(channelMonitorV2Repository, db, settingService)
 	userPlatformQuotaUsageFlusher := service.ProvideUserPlatformQuotaUsageFlusher(configConfig, billingCache, serviceUserPlatformQuotaRepository, timingWheelService)
+	followClientRuntimeVar := provideFollowClientRuntime(configConfig, redisClient, apiKeyService, openAIGatewayService, modelPlazaService, channelService)
 	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, subscriptionExpiryService, usageCleanupService, idempotencyCleanupService, geminiCachedContentService, batchImageCleanupService, batchImageWorkerRuntime, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, usageBillingLaneCombiner, balanceNotifyService, digestSessionStore, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, grokOAuthService, openAIGatewayService, scheduledTestRunnerService, backupService, paymentOrderExpiryService, channelMonitorRunner, channelMonitorV2Aggregator, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, ollamaCloudUsageService, openCodeGoUsageService, auditLogService, openAIQuotaAutoResetService, promptService, pluginManager)
 	application := &Application{
-		Server:        httpServer,
-		PromptAudit:   promptService,
-		PluginManager: pluginManager,
-		Cleanup:       v,
+		Server:              httpServer,
+		PromptAudit:         promptService,
+		PluginManager:       pluginManager,
+		FollowClientRuntime: followClientRuntimeVar,
+		Cleanup:             v,
 	}
 	return application, nil
 }
@@ -375,10 +377,50 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 // wire.go:
 
 type Application struct {
-	Server        *http.Server
-	PromptAudit   *securityaudit.PromptService
-	PluginManager *service.PluginManager
-	Cleanup       func()
+	Server              *http.Server
+	PromptAudit         *securityaudit.PromptService
+	PluginManager       *service.PluginManager
+	FollowClientRuntime *followClientRuntime
+	Cleanup             func()
+}
+
+type followClientRuntime struct {
+	openAIGateway *service.OpenAIGatewayService
+}
+
+func (r *followClientRuntime) Start(ctx context.Context) {
+	if r == nil || r.openAIGateway == nil {
+		return
+	}
+	r.openAIGateway.StartFollowClientBackgroundWorkers(ctx)
+}
+
+func provideFollowClientRuntime(
+	cfg *config.Config,
+	rdb *redis.Client,
+	apiKeys *service.APIKeyService,
+	openAIGateway *service.OpenAIGatewayService,
+	modelPlaza *service.ModelPlazaService,
+	channelService *service.ChannelService,
+) *followClientRuntime {
+	if openAIGateway != nil {
+		if rdb != nil {
+			store := repository.NewRedisFollowClientInFlightKVStore(rdb)
+			openAIGateway.SetFollowClientSettlementTracker(service.NewFollowClientSettlementTracker(service.FollowClientSettlementOptions{
+				DisconnectOutputFloorBilling: cfg.Gateway.FollowClientDisconnectOutputBilling,
+				QuotaUpdater:                 apiKeys,
+				InFlightStore:                store,
+				PendingStore:                 store,
+			}))
+		}
+		if modelPlaza != nil {
+			modelPlaza.SetFollowClientCatalogProvider(openAIGateway)
+		}
+		if channelService != nil {
+			channelService.SetFollowClientCatalogProvider(openAIGateway)
+		}
+	}
+	return &followClientRuntime{openAIGateway: openAIGateway}
 }
 
 func providePrivacyClientFactory() service.PrivacyClientFactory {

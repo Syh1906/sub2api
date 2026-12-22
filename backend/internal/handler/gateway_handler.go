@@ -1179,12 +1179,6 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		platform = forcedPlatform
 	}
 
-	if platform == service.PlatformOpenAI && apiKey != nil && apiKey.Group != nil &&
-		apiKey.Group.Platform == service.PlatformOpenAI && apiKey.Group.CodexModelsManifestConfig.Enabled {
-		h.pinnedOpenAIModels(c, apiKey.Group)
-		return
-	}
-
 	clientCatalog := c.Param("model") == "" && c.Query("include_protocols") == "1" && apiKey != nil && apiKey.Group != nil
 	if platform == service.PlatformComposite {
 		if clientCatalog {
@@ -1210,6 +1204,35 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 			return
 		}
 		writeModelsList(c, service.PlatformComposite, defaultModelIDsForPlatform(service.PlatformComposite))
+		return
+	}
+
+	// When a group has a synced follow-client-protocol deliverable catalog snapshot,
+	// serve the intersected sellable model set (formal supply ∩ group allowlist ∩ site protocols ∩ deterministic positive pricing).
+	if platform == service.PlatformOpenAI && apiKey != nil && apiKey.Group != nil && h.openAIGatewayService != nil {
+		if sellable, ok := h.openAIGatewayService.FollowClientCatalogSellableModels(c.Request.Context(), apiKey.Group); ok {
+			if clientCatalog {
+				items := make([]service.ClientModel, 0, len(sellable))
+				for _, m := range sellable {
+					if len(m.SupportedProtocols) > 0 {
+						items = append(items, service.ClientModel{ID: m.ID, Protocols: m.SupportedProtocols})
+					}
+				}
+				c.JSON(http.StatusOK, gin.H{"object": "list", "data": items})
+				return
+			}
+			ids := make([]string, 0, len(sellable))
+			for _, m := range sellable {
+				ids = append(ids, m.ID)
+			}
+			writeModelsList(c, platform, ids)
+			return
+		}
+	}
+
+	if platform == service.PlatformOpenAI && apiKey != nil && apiKey.Group != nil &&
+		apiKey.Group.Platform == service.PlatformOpenAI && apiKey.Group.CodexModelsManifestConfig.Enabled {
+		h.pinnedOpenAIModels(c, apiKey.Group)
 		return
 	}
 
@@ -1297,6 +1320,11 @@ func (h *GatewayHandler) CodexModels(c *gin.Context) {
 func (h *GatewayHandler) codexModelIDsForGroup(ctx context.Context, group *service.Group, platformOverride string) []string {
 	if h == nil || h.gatewayService == nil || group == nil {
 		return nil
+	}
+	if h.openAIGatewayService != nil {
+		if sellable, ok := h.openAIGatewayService.FollowClientCatalogSellableModels(ctx, group); ok {
+			return followClientCodexIDs(sellable)
+		}
 	}
 
 	groupID := &group.ID

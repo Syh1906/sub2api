@@ -65,6 +65,17 @@ v0.2.22-fork.18 的账户服务支持 Waffo 和 Creem 两个积分购买渠道�
 
 ## 自有功能与修复
 
+### OpenAI 账号跟随客户端协议（v0.2.22-fork.20）
+
+OpenAI API Key 账号的 `extra.openai_follow_client_protocol` 默认关闭。启用前确认上游提供协议目录和交易回执，并为分组配置授权范围与价格。
+
+- HTTP Chat Completions 和 Responses 保留客户请求的协议与对外型号。会话和缓存标识按来源 Key 隔离。流式 Chat 请求附带用量选项。上游负责渠道切换，单个型号的 429 或 5xx 不触发整个账号冷却。
+- [目录同步](../backend/internal/service/openai_follow_client_protocol_catalog.go)读取 `GET /v1/models?include_protocols=1`。首次同步期间，仅列出已知可用的型号。上游超时或返回空目录时保留同一来源的有效快照，主动解绑或关闭配置后在下次刷新时移除该来源。
+- [计价](../backend/internal/service/openai_follow_client_protocol_pricing.go)依次核对分组、渠道、本组上游基础报价和本地完整型号价卡。明确的分组或渠道规则优先，要求有效倍率和适用正价。普通缺价请求返回 HTTP 422 和 `model_pricing_unavailable`，已发送心跳的流通过错误事件返回原因。
+- 发出请求前在 Redis 保存交易编号、分组、订阅归属和价格快照。正常扣款与用量明细一起提交。缺少可靠用量时，按原交易编号查询 `GET /v1/billing/receipts/{correlation_id}`。未确认的交易退避补查，超过 30 分钟仍未确认时标记为人工核对。
+- 客户端断开后，上游确认终止且没有用量时，默认只记录已交付输出的长度及估算量。显式开启 `gateway.follow_client_disconnect_output_billing` 后可按已交付输出估算计费，不估算输入消耗。
+- [账务回归](../backend/internal/service/openai_follow_client_billing_test.go)覆盖订阅扣费、补查去重、断流与存储失败。[目录回归](../backend/internal/service/openai_follow_client_catalog_test.go)覆盖同型号多来源、协议选择、首次同步与关闭回切。真实数据库扣款和线上供应商尚未验收。
+
 ### 个人融合 Key（v0.2.22-fork.19）
 
 [正式版](https://github.com/Syh1906/sub2api/releases/tag/v0.2.22-fork.19)对应[源码提交](https://github.com/Syh1906/sub2api/commit/a19dbba245c3bfc016bebac7495539aaaf2987c8)。Linux amd64 镜像在 PostgreSQL 16 上升级至迁移 260 后，使用同一把融合 Key 向两个模拟上游发起 Messages 流式请求。两笔用量分别归属对应来源，停用其中一个来源后，其型号从目录移除，请求被拒绝。

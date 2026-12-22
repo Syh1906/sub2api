@@ -227,24 +227,32 @@ func (r *ModelPricingResolver) groupPricingAt(resolved *ResolvedPricing, model s
 	if resolved.Source != PricingSourceGroup || p == nil || p.GroupRule == nil {
 		return resolved
 	}
-	rule := p.GroupRule
-	if rule.Kind == "official" {
-		if q := r.billingService.pricingService.officialQuoteAt(p.Models[0], at); q != nil {
+	current, selected := r.billingService.groupCardAt(p, at)
+	if !selected {
+		return resolved
+	}
+	result := r.resolveConfiguredPricing(current, model, PricingSourceGroup)
+	result.longContextPricingEnabled = p.GroupRule.Kind == "official"
+	return result
+}
+
+// 未命中可选时段时使用基础价。官方报价暂不可用时沿用分组保存的价卡。
+func (s *BillingService) groupCardAt(p *ChannelModelPricing, at time.Time) (*ChannelModelPricing, bool) {
+	if p.GroupRule.Kind == "official" {
+		if q := s.pricingService.officialQuoteAt(p.Models[0], at); q != nil {
 			card := q.current().card(p.Platform, p.Models[0])
-			p = &card
+			return &card, true
 		}
-	} else if period := rule.at(at); period != nil {
+		return p, true
+	}
+	if period := p.GroupRule.at(at); period != nil {
 		copy := *p
 		copy.InputPrice, copy.OutputPrice, copy.CacheReadPrice = period.Prices.InputPrice, period.Prices.OutputPrice, period.Prices.CacheReadPrice
 		copy.PerRequestPrice = period.Prices.PerRequestPrice
 		copy.Intervals = period.Resolutions
-		p = &copy
-	} else {
-		return resolved
+		return &copy, true
 	}
-	result := r.resolveConfiguredPricing(p, model, PricingSourceGroup)
-	result.longContextPricingEnabled = rule.Kind == "official"
-	return result
+	return p, false
 }
 
 func scaledUnit(price *float64, factor float64) *float64 {

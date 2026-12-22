@@ -304,6 +304,15 @@ type OpenAIForwardResult struct {
 	// NativePricing fixes the validated price card for native protocol accounting.
 	NativePricing *ResolvedPricing
 
+	// PricingSnapshot freezes the deterministic pricing rules captured before
+	// upstream dispatch for follow-client-protocol accounts.
+	PricingSnapshot         *FollowClientProtocolPricingSnapshot
+	followClientTransaction *FollowClientInFlightRecord
+	// DeferBillingToReconciler marks a follow-client-protocol request that
+	// terminated without reliable usage and was handed to the reconciler queue;
+	// handlers must skip immediate RecordUsage so no 0-token placeholder row is written.
+	DeferBillingToReconciler bool
+
 	wsReplayInput                []json.RawMessage
 	wsReplayInputExists          bool
 	wsAccountFailoverReplayInput []json.RawMessage
@@ -509,6 +518,11 @@ type OpenAIGatewayService struct {
 	responseHeaderFilter                *responseheaders.CompiledHeaderFilter
 	codexSnapshotThrottle               *accountWriteThrottle
 	openAIModelsCache                   openAIModelsCache
+	followClientSettlement              *FollowClientSettlementTracker
+	followClientCatalog                 *FollowClientCatalogSync
+	followClientWorkerMu                sync.Mutex
+	followClientWorkerStop              context.CancelFunc
+	followClientWorkerDone              chan struct{}
 	openaiCompatSessionResponses        sessionMemoryCache
 	openaiCompatAnthropicDigestSessions sessionMemoryCache
 	// openaiCodexTurnStateOrigins: 下游会话 seed → openAICodexTurnStateOrigin，
@@ -569,22 +583,24 @@ func NewOpenAIGatewayService(
 			nil,
 			"service.openai_gateway",
 		),
-		httpUpstream:          httpUpstream,
-		deferredService:       deferredService,
-		openAITokenProvider:   openAITokenProvider,
-		grokTokenProvider:     grokTokenProvider,
-		toolCorrector:         NewCodexToolCorrector(),
-		openaiWSResolver:      NewOpenAIWSProtocolResolver(cfg),
-		resolver:              resolver,
-		channelService:        channelService,
-		balanceNotifyService:  balanceNotifyService,
-		settingService:        settingService,
-		userPlatformQuotaRepo: userPlatformQuotaRepo,
-		liveAttestation:       liveattestation.NewProvider(),
-		liveAttestationCipher: newLiveAttestationCipher(cfg),
-		responseHeaderFilter:  compileResponseHeaderFilter(cfg),
-		codexSnapshotThrottle: newAccountWriteThrottle(openAICodexSnapshotPersistMinInterval),
-		openaiModelTransient:  newOpenAIAccountModelTransientState(openAIModelTransientDefaultMax),
+		httpUpstream:           httpUpstream,
+		deferredService:        deferredService,
+		openAITokenProvider:    openAITokenProvider,
+		grokTokenProvider:      grokTokenProvider,
+		toolCorrector:          NewCodexToolCorrector(),
+		openaiWSResolver:       NewOpenAIWSProtocolResolver(cfg),
+		resolver:               resolver,
+		channelService:         channelService,
+		balanceNotifyService:   balanceNotifyService,
+		settingService:         settingService,
+		userPlatformQuotaRepo:  userPlatformQuotaRepo,
+		liveAttestation:        liveattestation.NewProvider(),
+		liveAttestationCipher:  newLiveAttestationCipher(cfg),
+		responseHeaderFilter:   compileResponseHeaderFilter(cfg),
+		codexSnapshotThrottle:  newAccountWriteThrottle(openAICodexSnapshotPersistMinInterval),
+		openaiModelTransient:   newOpenAIAccountModelTransientState(openAIModelTransientDefaultMax),
+		followClientSettlement: NewFollowClientSettlementTracker(FollowClientSettlementOptions{}),
+		followClientCatalog:    NewFollowClientCatalogSync(nil),
 	}
 	if rateLimitService != nil {
 		rateLimitService.SetAccountRuntimeBlocker(svc)
@@ -709,11 +725,47 @@ func (s *OpenAIGatewayService) billingDeps() *billingDeps {
 	}
 }
 
+// SetFollowClientSettlementTracker 注入跟随客户端协议链路的在途/待核对追踪器（例如 Redis 短 TTL 存储）。
+func (s *OpenAIGatewayService) SetFollowClientSettlementTracker(tracker *FollowClientSettlementTracker) {
+	if s == nil {
+		return
+	}
+	s.followClientSettlement = tracker
+}
+
+// SetFollowClientCatalogSync 注入跟随客户端协议链路的定时目录同步器。
+func (s *OpenAIGatewayService) SetFollowClientCatalogSync(syncer *FollowClientCatalogSync) {
+	if s == nil {
+		return
+	}
+	s.followClientCatalog = syncer
+}
+
+// FollowClientCatalogSellableModels 返回指定分组已同步的可售模型交集。
+// 当该分组未配置或尚未同步跟随客户端协议目录快照时返回 ok=false，调用方沿用原有目录逻辑。
+func (s *OpenAIGatewayService) FollowClientCatalogSellableModels(ctx context.Context, group *Group) ([]UpstreamDeliverableModel, bool) {
+	if s == nil || s.followClientCatalog == nil || group == nil {
+		return nil, false
+	}
+	if group.Platform != PlatformOpenAI || s.followClientCatalog.snapshot(group.ID) == nil {
+		return nil, false
+	}
+	return s.followClientCatalog.FilterSellableModels(ctx, group, s), true
+}
+
 // CloseOpenAIWSPool 关闭 OpenAI WebSocket 连接池、后台 worker 和会话缓存清理 timer。
 // 应在应用优雅关闭时调用。
 func (s *OpenAIGatewayService) CloseOpenAIWSPool() {
 	if s == nil {
 		return
+	}
+	s.StopFollowClientBackgroundWorkers()
+	if s.followClientSettlement != nil {
+		drainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := s.followClientSettlement.Drain(drainCtx); err != nil {
+			logger.L().Warn("drain billing transactions", zap.Error(err))
+		}
+		cancel()
 	}
 	s.openaiCompatSessionResponses.Close()
 	s.openaiCompatAnthropicDigestSessions.Close()

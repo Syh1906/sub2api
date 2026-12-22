@@ -248,7 +248,8 @@ func resolveUsageBillingRequestID(ctx context.Context, upstreamRequestID string)
 
 func isForcedUsageBillingRequestID(requestID string) bool {
 	id := strings.TrimSpace(requestID)
-	return strings.HasPrefix(id, "native_protocol:") ||
+	return strings.HasPrefix(id, "tx_") ||
+		strings.HasPrefix(id, "native_protocol:") ||
 		strings.HasPrefix(id, "web_search:") ||
 		strings.HasPrefix(id, "grok-video:") ||
 		strings.HasPrefix(id, "standard-video:") ||

@@ -3314,7 +3314,7 @@
             />
           </button>
         </div>
-        <label v-if="openaiPassthroughEnabled" class="mt-3 flex items-start gap-2">
+        <label v-if="openaiModelFilterAvailable" class="mt-3 flex items-start gap-2">
           <input
             v-model="openaiPassthroughModelFilterEnabled"
             type="checkbox"
@@ -3328,6 +3328,37 @@
             </span>
           </span>
         </label>
+      </div>
+
+      <!-- OpenAI API Key 跟随客户端协议透传模式 -->
+      <div
+        v-if="form.platform === 'openai' && form.type === 'apikey'"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="flex items-center justify-between">
+          <div>
+            <label class="input-label mb-0">{{ t('admin.accounts.openai.followClientProtocol') }}</label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.followClientProtocolDesc') }}
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="create-openai-follow-client-protocol-toggle"
+            @click="openaiFollowClientProtocolEnabled = !openaiFollowClientProtocolEnabled"
+            :class="[
+              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+              openaiFollowClientProtocolEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                openaiFollowClientProtocolEnabled ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
       </div>
 
       <!-- OpenAI Codex namespace 工具摊平（兼容开关，仅 OAuth） -->
@@ -4731,6 +4762,7 @@ const interceptWarmupRequests = ref(false)
 const autoPauseOnExpired = ref(true)
 const openaiPassthroughEnabled = ref(false)
 const openaiPassthroughModelFilterEnabled = ref(false)
+const openaiFollowClientProtocolEnabled = ref(false)
 // OpenAI Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
 const openAILongContextBillingEnabled = ref(false)
@@ -4976,8 +5008,12 @@ const openAIWSModeHintKey = computed(() =>
   resolveOpenAIWSModeHintKey(openaiResponsesWebSocketV2Mode.value)
 )
 
+const openaiModelFilterAvailable = computed(() =>
+  form.platform === 'openai' &&
+  (openaiPassthroughEnabled.value || (form.type === 'apikey' && openaiFollowClientProtocolEnabled.value))
+)
 const isOpenAIModelRestrictionDisabled = computed(() =>
-  form.platform === 'openai' && openaiPassthroughEnabled.value && !openaiPassthroughModelFilterEnabled.value
+  openaiModelFilterAvailable.value && !openaiPassthroughModelFilterEnabled.value
 )
 
 const mixedChannelWarningMessageText = computed(() => {
@@ -5242,6 +5278,7 @@ watch(
     if (newPlatform !== 'openai') {
       openaiPassthroughEnabled.value = false
       openaiPassthroughModelFilterEnabled.value = false
+      openaiFollowClientProtocolEnabled.value = false
       openaiFlattenNamespacesEnabled.value = false
       openAIEndpointCapabilities.value = ['chat_completions', 'embeddings']
       openaiOAuthResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF
@@ -5703,6 +5740,7 @@ const resetForm = () => {
   autoPauseOnExpired.value = true
   openaiPassthroughEnabled.value = false
   openaiPassthroughModelFilterEnabled.value = false
+  openaiFollowClientProtocolEnabled.value = false
   openaiFlattenNamespacesEnabled.value = false
   openAILongContextBillingEnabled.value = false
   openAILongContextBillingTouched.value = false
@@ -5792,10 +5830,15 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     delete extra.openai_passthrough
     delete extra.openai_oauth_passthrough
   }
-  if (openaiPassthroughEnabled.value && openaiPassthroughModelFilterEnabled.value) {
+  if (openaiModelFilterAvailable.value && openaiPassthroughModelFilterEnabled.value) {
     extra.openai_passthrough_model_filter = true
   } else {
     delete extra.openai_passthrough_model_filter
+  }
+  if (form.type === 'apikey' && openaiFollowClientProtocolEnabled.value) {
+    extra.openai_follow_client_protocol = true
+  } else {
+    delete extra.openai_follow_client_protocol
   }
   // 缺省即保留 namespace，不写空值，避免 extra 里堆积默认项
   if (form.type === 'oauth' && openaiFlattenNamespacesEnabled.value) {

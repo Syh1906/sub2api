@@ -157,7 +157,40 @@ func fusionModelIndex(ch *Channel, platform string) map[string]string {
 	return models
 }
 
+func (s *ChannelService) FusionModelProtocols(ctx context.Context, group *Group) (map[string][]string, bool) {
+	if s.followClientCatalog == nil {
+		return nil, false
+	}
+	models, ok := s.followClientCatalog.FollowClientCatalogSellableModels(ctx, group)
+	if !ok {
+		return nil, false
+	}
+	out := make(map[string][]string, len(models))
+	for _, m := range models {
+		if m.ID != "" && !nonTextModel(m.ID) && len(m.SupportedProtocols) > 0 {
+			out[m.ID] = m.SupportedProtocols
+		}
+	}
+	return out, true
+}
+
+func (s *APIKeyService) fusionModelProtocols(ctx context.Context, group *Group) (map[string][]string, bool) {
+	if provider, ok := s.fusionCatalog.(interface {
+		FusionModelProtocols(context.Context, *Group) (map[string][]string, bool)
+	}); ok {
+		return provider.FusionModelProtocols(ctx, group)
+	}
+	return nil, false
+}
+
 func (s *ChannelService) FusionModels(ctx context.Context, group *Group) (map[string]string, error) {
+	if protocols, ok := s.FusionModelProtocols(ctx, group); ok {
+		models := make(map[string]string, len(protocols))
+		for id := range protocols {
+			models[id] = group.Platform
+		}
+		return models, nil
+	}
 	cache, err := s.loadCache(ctx)
 	if err != nil {
 		return nil, err
@@ -212,6 +245,10 @@ func (s *APIKeyService) fusionDirectories(ctx context.Context, keys []*APIKey) (
 	for _, key := range keys {
 		g := key.Group
 		if _, ok := directories[g.ID]; ok {
+			continue
+		}
+		if protocols, ok := s.fusionModelProtocols(ctx, g); ok {
+			directories[g.ID] = protocols
 			continue
 		}
 		published, err := s.fusionCatalog.FusionModels(ctx, g)
@@ -327,11 +364,16 @@ func (s *APIKeyService) FusionTargets(ctx context.Context, parent *APIKey, model
 		if key.Group == nil || !key.Group.ModelAllowlist.Allows(model) {
 			return nil, nil
 		}
-		catalog, err := s.fusionCatalog.FusionModels(ctx, key.Group)
-		if err != nil {
-			return nil, err
+		var protocols []string
+		if published, ok := s.fusionModelProtocols(ctx, key.Group); ok {
+			protocols = published[model]
+		} else {
+			catalog, err := s.fusionCatalog.FusionModels(ctx, key.Group)
+			if err != nil {
+				return nil, err
+			}
+			protocols = TextModelProtocols(key.Group, catalog[model], model)
 		}
-		protocols := TextModelProtocols(key.Group, catalog[model], model)
 		if len(protocols) == 0 {
 			return nil, nil
 		}

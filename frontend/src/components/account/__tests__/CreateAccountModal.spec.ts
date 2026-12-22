@@ -219,20 +219,20 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
 
   afterEach(() => vi.useRealTimers())
 
-  it('can create a passthrough account with model filtering enabled', async () => {
+  it.each(['passthrough', 'follow-client-protocol'])('can create a %s account with model filtering enabled', async (mode) => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'OpenAI')
     await selectButtonByText(wrapper, 'API Key')
     await wrapper.get('form#create-account-form input[type="text"]').setValue('filtered passthrough')
     await wrapper.get('form#create-account-form input[type="password"]').setValue('synthetic-key')
-    await wrapper.get('[data-testid="create-openai-passthrough-toggle"]').trigger('click')
+    await wrapper.get(`[data-testid="create-openai-${mode}-toggle"]`).trigger('click')
     await wrapper.get('[data-testid="create-openai-passthrough-model-filter"]').setValue(true)
     wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', ['qwen3.8-max'])
     await wrapper.get('form#create-account-form').trigger('submit.prevent')
     await flushPromises()
 
     const payload = createAccountMock.mock.calls[0]?.[0]
-    expect(payload.extra.openai_passthrough).toBe(true)
+    expect(payload.extra[mode === 'passthrough' ? 'openai_passthrough' : 'openai_follow_client_protocol']).toBe(true)
     expect(payload.extra.openai_passthrough_model_filter).toBe(true)
     expect(payload.credentials.model_mapping).toEqual({ 'qwen3.8-max': 'qwen3.8-max' })
     wrapper.unmount()

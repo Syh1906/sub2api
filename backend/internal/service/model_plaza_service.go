@@ -23,11 +23,13 @@ type PlazaOfficialPricing struct {
 
 // PlazaModel 模型广场中单个模型条目：按实收口径合成的展示定价 + 官方参考价。
 type PlazaModel struct {
-	Name            string
-	Platform        string
-	Pricing         *ChannelModelPricing
-	OfficialPricing *PlazaOfficialPricing
-	VendorReference *VendorPriceReference
+	SupportedProtocols []string
+	useReferencePrice  bool
+	Name               string
+	Platform           string
+	Pricing            *ChannelModelPricing
+	OfficialPricing    *PlazaOfficialPricing
+	VendorReference    *VendorPriceReference
 	// LongContextBasis 多档时的计价基准（整单 / 仅超出部分），单档为空。
 	LongContextBasis ContextPricingBasis
 	// TimePricing 计费会生效的分时倍率时段；无分时为 nil。
@@ -73,11 +75,20 @@ type PlazaGroup struct {
 // 模型枚举来自渠道配置；token 模型的展示单价与阶梯由 BillingService 的阶梯表
 // 查询给出（与扣费走同一条解析链与计费函数），图片/按次模型沿用渠道/分组档位价。
 type ModelPlazaService struct {
-	channelRepo    ChannelRepository
-	groupRepo      GroupRepository
-	pricingService *PricingService
-	billingService *BillingService
-	resolver       *ModelPricingResolver
+	channelRepo         ChannelRepository
+	groupRepo           GroupRepository
+	pricingService      *PricingService
+	billingService      *BillingService
+	resolver            *ModelPricingResolver
+	followClientCatalog FollowClientCatalogProvider
+}
+
+// SetFollowClientCatalogProvider 注入跟随客户端协议分组的统一可售目录提供方。
+func (s *ModelPlazaService) SetFollowClientCatalogProvider(provider FollowClientCatalogProvider) {
+	if s == nil {
+		return
+	}
+	s.followClientCatalog = provider
 }
 
 // NewModelPlazaService 创建模型广场服务。
@@ -211,6 +222,48 @@ func (s *ModelPlazaService) listGroupsAt(ctx context.Context, now time.Time) ([]
 		}
 	}
 
+	if s.followClientCatalog != nil {
+		for _, gid := range order {
+			g := groupEnt[gid]
+			pg := byGroup[gid]
+			if g == nil || pg == nil {
+				continue
+			}
+			sellable, ok := s.followClientCatalog.FollowClientCatalogSellableModels(ctx, g)
+			if !ok {
+				continue
+			}
+			existingPricing := make(map[string]*ChannelModelPricing, len(pg.Models))
+			for _, em := range pg.Models {
+				if em.Pricing != nil {
+					existingPricing[strings.ToLower(em.Name)] = em.Pricing
+				}
+			}
+			synced := make([]PlazaModel, 0, len(sellable))
+			for _, item := range sellable {
+				m := PlazaModel{
+					Name: item.ID, Platform: g.Platform, SupportedProtocols: item.SupportedProtocols,
+					Pricing: existingPricing[strings.ToLower(item.ID)],
+				}
+				if p, valid := ExtractReferenceBasePricing(item.Pricing); valid {
+					m.OfficialPricing = &PlazaOfficialPricing{
+						InputPrice: &p.InputCostPerToken, OutputPrice: &p.OutputCostPerToken,
+						CacheReadPrice: nonZeroPtr(p.CacheReadInputTokenCost), CacheWritePrice: nonZeroPtr(p.CacheCreationInputTokenCost),
+					}
+					if item.useReferencePrice {
+						m.useReferencePrice = true
+						m.Pricing = &ChannelModelPricing{
+							BillingMode: BillingModeToken, InputPrice: m.OfficialPricing.InputPrice, OutputPrice: m.OfficialPricing.OutputPrice,
+							CacheReadPrice: m.OfficialPricing.CacheReadPrice, CacheWritePrice: m.OfficialPricing.CacheWritePrice,
+						}
+					}
+				}
+				synced = append(synced, m)
+			}
+			pg.Models = synced
+		}
+	}
+
 	officialMemo := make(map[string]*PlazaOfficialPricing)
 	out := make([]PlazaGroup, 0, len(order))
 	for _, gid := range order {
@@ -241,11 +294,16 @@ func (s *ModelPlazaService) listGroupsAt(ctx context.Context, now time.Time) ([]
 		}
 		for j := range pg.Models {
 			m := &pg.Models[j]
-			s.fillDisplayPricingAt(ctx, m, g, now)
+			if !m.useReferencePrice {
+				s.fillDisplayPricingAt(ctx, m, g, now)
+			}
 			if schedule := m.TimePricing; schedule != nil {
 				for _, p := range schedule.Periods {
 					deadline = nextPriceBoundary(now, deadline, schedule.Timezone, p.StartTime, p.EndTime)
 				}
+			}
+			if m.OfficialPricing != nil {
+				continue
 			}
 			if isScheduledDeepSeek(m.Name) {
 				v := s.pricingService.officialQuoteAt(m.Name, now).current()

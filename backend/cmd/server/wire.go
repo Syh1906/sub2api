@@ -25,10 +25,11 @@ import (
 )
 
 type Application struct {
-	Server        *http.Server
-	PromptAudit   *securityaudit.PromptService
-	PluginManager *service.PluginManager
-	Cleanup       func()
+	Server              *http.Server
+	PromptAudit         *securityaudit.PromptService
+	PluginManager       *service.PluginManager
+	FollowClientRuntime *followClientRuntime
+	Cleanup             func()
 }
 
 func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
@@ -53,12 +54,13 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 		// BuildInfo provider
 		provideServiceBuildInfo,
 		providePluginHostInfo,
+		provideFollowClientRuntime,
 
 		// Cleanup function provider
 		provideCleanup,
 
 		// Application struct
-		wire.Struct(new(Application), "Server", "PromptAudit", "PluginManager", "Cleanup"),
+		wire.Struct(new(Application), "Server", "PromptAudit", "PluginManager", "FollowClientRuntime", "Cleanup"),
 	)
 	return nil, nil
 }
@@ -79,6 +81,45 @@ func providePluginHostInfo(buildInfo handler.BuildInfo) service.PluginHostInfo {
 		Version:   buildInfo.Version,
 		BuildType: buildInfo.BuildType,
 	}
+}
+
+type followClientRuntime struct {
+	openAIGateway *service.OpenAIGatewayService
+}
+
+func (r *followClientRuntime) Start(ctx context.Context) {
+	if r == nil || r.openAIGateway == nil {
+		return
+	}
+	r.openAIGateway.StartFollowClientBackgroundWorkers(ctx)
+}
+
+func provideFollowClientRuntime(
+	cfg *config.Config,
+	rdb *redis.Client,
+	apiKeys *service.APIKeyService,
+	openAIGateway *service.OpenAIGatewayService,
+	modelPlaza *service.ModelPlazaService,
+	channelService *service.ChannelService,
+) *followClientRuntime {
+	if openAIGateway != nil {
+		if rdb != nil {
+			store := repository.NewRedisFollowClientInFlightKVStore(rdb)
+			openAIGateway.SetFollowClientSettlementTracker(service.NewFollowClientSettlementTracker(service.FollowClientSettlementOptions{
+				DisconnectOutputFloorBilling: cfg.Gateway.FollowClientDisconnectOutputBilling,
+				QuotaUpdater:                 apiKeys,
+				InFlightStore:                store,
+				PendingStore:                 store,
+			}))
+		}
+		if modelPlaza != nil {
+			modelPlaza.SetFollowClientCatalogProvider(openAIGateway)
+		}
+		if channelService != nil {
+			channelService.SetFollowClientCatalogProvider(openAIGateway)
+		}
+	}
+	return &followClientRuntime{openAIGateway: openAIGateway}
 }
 
 func provideCleanup(

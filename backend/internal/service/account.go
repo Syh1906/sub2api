@@ -980,7 +980,7 @@ func (a *Account) isModelMappingSupported(requestedModel string) bool {
 	// 该短路必须在 model_mapping 判定之前：账号从"白名单模式"切换到透传后，
 	// credentials 里常残留旧的非空 model_mapping，若不在此放行，透传账号会被
 	// model_mapping 白名单错误排除出候选集，导致 no available accounts / 404（issue #4936）。
-	if a.IsOpenAIPassthroughEnabled() {
+	if a.IsOpenAIPassthroughEnabled() || a.IsOpenAIFollowClientProtocolEnabled() {
 		if !a.IsOpenAIPassthroughModelFilterEnabled() {
 			return true
 		}
@@ -1970,8 +1970,8 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 		// Responses 支持状态由 accounts.extra 的自动探测标记决定，而非
 		// credentials 能力集。已探测确认不支持 /v1/responses 的 APIKey 上游
 		// 必须排除——否则会在 forward 阶段被静默降级为 Chat Completions，
-		// 无法完成生图（#4417）。未探测/OAuth 账号保留旧行为（不排除）。
-		if a.Type == AccountTypeAPIKey && !openai_compat.ShouldUseResponsesAPI(a.Extra) {
+		// 无法完成生图（#4417）。跟随客户端协议聚合账号不受旧探测标记限制。
+		if a.Type == AccountTypeAPIKey && !a.IsOpenAIFollowClientProtocolEnabled() && !openai_compat.ShouldUseResponsesAPI(a.Extra) {
 			return false
 		}
 		// 支持 Responses 的上游同样需具备 chat 能力：复用下方 chat_completions
@@ -2214,11 +2214,27 @@ func (a *Account) IsOpenAIPassthroughEnabled() bool {
 	return false
 }
 
+// OpenAIFollowClientProtocolExtraKey 是 accounts.extra JSON 中存储
+// 「跟随客户端协议」透传模式开关的键名（仅适用于 openai api_key 账号）。
+const OpenAIFollowClientProtocolExtraKey = "openai_follow_client_protocol"
+
+// IsOpenAIFollowClientProtocolEnabled 返回 OpenAI API Key 账号是否启用
+// 「跟随客户端协议」透传模式：按客户端入站协议（Chat Completions / Responses）
+// 原样透传 JSON 请求体，跳过直连厂商特化改写与网关重复重试，仅按来源 Key 隔离
+// 会话标识并禁止单模型 429/5xx 触发整号冷却。
+func (a *Account) IsOpenAIFollowClientProtocolEnabled() bool {
+	if a == nil || !a.IsOpenAIApiKey() || a.Extra == nil {
+		return false
+	}
+	enabled, ok := a.Extra[OpenAIFollowClientProtocolExtraKey].(bool)
+	return ok && enabled
+}
+
 // IsOpenAIPassthroughModelFilterEnabled reports the explicit opt-in to model
 // filtering during passthrough account selection. Missing or invalid values
 // preserve the default behavior of ignoring leftover model_mapping entries.
 func (a *Account) IsOpenAIPassthroughModelFilterEnabled() bool {
-	return a.IsOpenAIPassthroughEnabled() && a.Extra["openai_passthrough_model_filter"] == true
+	return (a.IsOpenAIPassthroughEnabled() || a.IsOpenAIFollowClientProtocolEnabled()) && a.Extra["openai_passthrough_model_filter"] == true
 }
 
 // IsOpenAIResponsesWebSocketV2Enabled 返回 OpenAI 账号是否开启 Responses WebSocket v2。

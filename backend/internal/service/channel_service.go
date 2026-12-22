@@ -168,9 +168,18 @@ type ChannelService struct {
 	authCacheInvalidator APIKeyAuthCacheInvalidator
 	pricingService       *PricingService // 用于「可用渠道」展示时回落到全局定价；可为 nil（测试场景）
 	cachePubSub          ChannelCachePubSub
+	followClientCatalog  FollowClientCatalogProvider
 
 	cache   atomic.Value // *channelCache
 	cacheSF singleflight.Group
+}
+
+// SetFollowClientCatalogProvider 注入跟随客户端协议分组的统一可售目录提供方。
+func (s *ChannelService) SetFollowClientCatalogProvider(provider FollowClientCatalogProvider) {
+	if s == nil {
+		return
+	}
+	s.followClientCatalog = provider
 }
 
 // NewChannelService 创建渠道服务实例。

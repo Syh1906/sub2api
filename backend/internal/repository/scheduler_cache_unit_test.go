@@ -1207,6 +1207,32 @@ func TestBuildSchedulerMetadataAccount_KeepsOpenAIPassthroughModelFilter(t *test
 	require.True(t, restored.IsModelSupported("qwen3.8-max"))
 }
 
+func TestBuildSchedulerMetadataAccount_KeepsOpenAIFollowClientProtocol(t *testing.T) {
+	account := service.Account{
+		ID:       8749,
+		Platform: service.PlatformOpenAI,
+		Type:     service.AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"model_mapping": map[string]any{"legacy-model": "legacy-model"},
+			"api_key":       "drop-me",
+		},
+		Extra: map[string]any{
+			service.OpenAIFollowClientProtocolExtraKey: true,
+		},
+	}
+	require.True(t, account.IsOpenAIFollowClientProtocolEnabled())
+	require.True(t, account.IsModelSupported("any-upstream-model"))
+
+	payload, err := json.Marshal(buildSchedulerMetadataAccount(account))
+	require.NoError(t, err)
+	var restored service.Account
+	require.NoError(t, json.Unmarshal(payload, &restored))
+
+	require.Equal(t, true, restored.Extra[service.OpenAIFollowClientProtocolExtraKey])
+	require.True(t, restored.IsOpenAIFollowClientProtocolEnabled())
+	require.True(t, restored.IsModelSupported("any-upstream-model"))
+}
+
 // 调度投影必须保留账号的 RPM 配置。
 //
 // 候选过滤走 ListSchedulableAccounts，读的是 buildSchedulerMetadataAccount 产出的精简投影；

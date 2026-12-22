@@ -3,6 +3,7 @@ package handler
 import (
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/gin-gonic/gin"
 
@@ -10,6 +11,16 @@ import (
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
+
+func followClientCodexIDs(models []service.UpstreamDeliverableModel) []string {
+	ids := make([]string, 0, len(models))
+	for _, m := range models {
+		if slices.Contains(m.SupportedProtocols, "responses") {
+			ids = append(ids, m.ID)
+		}
+	}
+	return ids
+}
 
 // CodexModels serves the Codex models manifest for Codex clients.
 //
@@ -35,6 +46,17 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 	}
 
 	ifNoneMatch := c.GetHeader("If-None-Match")
+	if models, ok := h.gatewayService.FollowClientCatalogSellableModels(c.Request.Context(), apiKey.Group); ok {
+		ids := service.FilterCodexModelIDsForGroup(followClientCodexIDs(models), apiKey.Group)
+		body, err := service.BuildCodexModelsManifest(ids)
+		if err != nil {
+			h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to build Codex models manifest")
+			return
+		}
+		etag := service.CodexModelsManifestETag(body)
+		writeOpenAIModelsResponse(c, &service.OpenAIModelsResponse{Body: body, ETag: etag, NotModified: service.CodexModelsManifestETagMatches(ifNoneMatch, etag)})
+		return
+	}
 	// 固定账号分支：开启后只用选定账号拉取 manifest，不经过调度器；
 	// 全部不可用/全部失败时按 FallbackToScheduler 决定回退调度器或返回错误。
 	if apiKey.Group.Platform == service.PlatformOpenAI &&
