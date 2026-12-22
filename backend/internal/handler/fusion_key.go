@@ -34,7 +34,7 @@ func (h *APIKeyHandler) FusionSources(c *gin.Context) {
 	}
 	items := make([]gin.H, 0, len(sources))
 	for _, s := range sources {
-		k := dto.APIKeyFromService(s.Key)
+		k := dto.APIKeyFromService(s.Key).Localized(c.GetHeader("Accept-Language"))
 		items = append(items, gin.H{"id": k.ID, "name": k.Name, "key": k.Key, "group_id": k.GroupID, "models": s.Models})
 	}
 	c.Header("Cache-Control", "no-store")
