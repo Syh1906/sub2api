@@ -211,7 +211,10 @@ func TestFollowClientCancelWhileWaitingForNextEvent(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				_, _ = w.Write([]byte(event + "\n"))
-				w.(http.Flusher).Flush()
+				if err := http.NewResponseController(w).Flush(); err != nil {
+					t.Error(err)
+					return
+				}
 				select {
 				case <-r.Context().Done():
 				case <-time.After(2 * time.Second):
@@ -242,4 +245,23 @@ func TestFollowClientCancelWhileWaitingForNextEvent(t *testing.T) {
 			require.EqualValues(t, 5, p.InFlight.ObservedOutputBytes)
 		})
 	}
+}
+
+func TestFollowClientHTTPClientProxy(t *testing.T) {
+	client, err := newFollowClientHTTPClient(" ", 0)
+	require.NoError(t, err)
+	require.Nil(t, client.Transport)
+	require.Equal(t, 10*time.Second, client.Timeout)
+
+	client, err = newFollowClientHTTPClient("http://proxy.example:3128", time.Second)
+	require.NoError(t, err)
+	transport, ok := client.Transport.(*http.Transport)
+	require.True(t, ok)
+	proxy, err := transport.Proxy(nil)
+	require.NoError(t, err)
+	require.Equal(t, "proxy.example:3128", proxy.Host)
+
+	client, err = newFollowClientHTTPClient("missing-scheme", time.Second)
+	require.Error(t, err)
+	require.Nil(t, client)
 }

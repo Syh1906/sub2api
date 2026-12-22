@@ -172,16 +172,20 @@ func catalogAccountKey(account *Account) string {
 
 func (c *FollowClientCatalogSync) fetchAccount(ctx context.Context, account *Account, prev *accountCatalog) (*accountCatalog, error) {
 	client := c.client
+	var err error
 	if account.ProxyID != nil && account.Proxy != nil {
 		if proxyURL := strings.TrimSpace(account.Proxy.URL()); proxyURL != "" {
-			client = newFollowClientHTTPClient(proxyURL, 15*time.Second)
+			client, err = newFollowClientHTTPClient(proxyURL, 15*time.Second)
 		}
 	}
 	base, key := account.GetOpenAIBaseURL(), account.GetOpenAIProtocolAPIKey()
 	// A usage update also changes updated_at. Only a different source or
 	// credential invalidates a previous response on a refresh failure.
 	cacheKey := catalogAccountKey(account)
-	models, err := c.fetchUpstreamDeliverableCatalogWithClient(ctx, client, base, key)
+	var models []UpstreamDeliverableModel
+	if err == nil {
+		models, err = c.fetchUpstreamDeliverableCatalogWithClient(ctx, client, base, key)
+	}
 	result := &accountCatalog{cacheKey: cacheKey, syncedAt: c.now(), raw: models, protocols: make(map[string][]string)}
 	if err != nil {
 		keep := prev != nil && prev.cacheKey == cacheKey

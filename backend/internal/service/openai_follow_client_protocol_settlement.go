@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
 	"go.uber.org/zap"
 )
 
@@ -193,20 +194,26 @@ type HTTPUpstreamReceiptFetcher struct {
 	Client *http.Client
 }
 
-func newFollowClientHTTPClient(proxyURL string, timeout time.Duration) *http.Client {
+func newFollowClientHTTPClient(proxyURL string, timeout time.Duration) (*http.Client, error) {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if trimmedProxy := strings.TrimSpace(proxyURL); trimmedProxy != "" {
-		if parsed, err := url.Parse(trimmedProxy); err == nil {
-			transport.Proxy = http.ProxyURL(parsed)
-		}
+	client := &http.Client{Timeout: timeout}
+	_, parsed, err := proxyurl.Parse(proxyURL)
+	if err != nil {
+		return nil, errors.New("invalid account proxy URL")
 	}
-	return &http.Client{
-		Timeout:   timeout,
-		Transport: transport,
+	if parsed == nil {
+		return client, nil
 	}
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return nil, fmt.Errorf("unexpected default transport type %T", http.DefaultTransport)
+	}
+	transport := base.Clone()
+	transport.Proxy = http.ProxyURL(parsed)
+	client.Transport = transport
+	return client, nil
 }
 
 func (f *HTTPUpstreamReceiptFetcher) FetchReceipt(

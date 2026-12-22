@@ -49,7 +49,7 @@ func TestRedisFollowClientInFlightKVStore_RoundTripTTLAndPrefixScan(t *testing.T
 func TestFollowClientPendingSurvivesRequestCancellation(t *testing.T) {
 	mr := miniredis.RunT(t)
 	db := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	defer db.Close()
+	defer func() { require.NoError(t, db.Close()) }()
 	store := NewRedisFollowClientInFlightKVStore(db)
 	opts := service.FollowClientSettlementOptions{InFlightStore: store, PendingStore: store}
 	tracker := service.NewFollowClientSettlementTracker(opts)

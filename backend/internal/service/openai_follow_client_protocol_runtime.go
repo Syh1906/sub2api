@@ -164,8 +164,15 @@ func (s *OpenAIGatewayService) reconcileDueFollowClientPending(ctx context.Conte
 		if account.ProxyID != nil && account.Proxy != nil {
 			proxyURL = strings.TrimSpace(account.Proxy.URL())
 		}
-		fetcher := &HTTPUpstreamReceiptFetcher{
-			Client: newFollowClientHTTPClient(proxyURL, 10*time.Second),
+		fetcher := &HTTPUpstreamReceiptFetcher{}
+		if item.InFlight.ConfirmedUsage == nil {
+			client, clientErr := newFollowClientHTTPClient(proxyURL, 10*time.Second)
+			if clientErr != nil {
+				_, err := s.followClientSettlement.scheduleNextReconcile(ctx, &item, clientErr)
+				logger.L().Warn("reconciliation client unavailable", zap.Error(err))
+				continue
+			}
+			fetcher.Client = client
 		}
 		if _, err := s.followClientSettlement.ReconcileOnce(ctx, item.InFlight.TransactionID, internalKey, fetcher, s.settleFollowClientReconciledUsage); err != nil {
 			logger.L().Warn("reconcile pending transaction", zap.String("transaction_id", item.InFlight.TransactionID), zap.Error(err))

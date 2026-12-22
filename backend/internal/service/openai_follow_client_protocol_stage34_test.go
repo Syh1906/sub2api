@@ -598,7 +598,11 @@ func TestFollowClientProtocol_WriteErrorCancelsUpstreamDefersBillingAndAbuseBloc
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
-		flusher := w.(http.Flusher)
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			t.Error("test server does not support flushing")
+			return
+		}
 		_, _ = w.Write([]byte("data: {\"id\":\"chatcmpl-d1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"delivered\"}}]}\n"))
 		flusher.Flush()
 		_, _ = w.Write([]byte("data: {\"id\":\"chatcmpl-d1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"undelivered-huge-chunk\"}}]}\n"))
