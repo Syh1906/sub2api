@@ -65,7 +65,9 @@ v0.2.22-fork.18 的账户服务支持 Waffo 和 Creem 两个积分购买渠道�
 
 ## 自有功能与修复
 
-### 个人融合 Key（未发布）
+### 个人融合 Key（v0.2.22-fork.19）
+
+[正式版](https://github.com/Syh1906/sub2api/releases/tag/v0.2.22-fork.19)对应[源码提交](https://github.com/Syh1906/sub2api/commit/a19dbba245c3bfc016bebac7495539aaaf2987c8)。Linux amd64 镜像在 PostgreSQL 16 上升级至迁移 260 后，使用同一把融合 Key 向两个模拟上游发起 Messages 流式请求。两笔用量分别归属对应来源，停用其中一个来源后，其型号从目录移除，请求被拒绝。
 
 登录用户通过 `GET /api/v1/keys/fusion` 获取本人可用的普通 Key 和分组已发布的模型。来源只显示尾号。`POST /api/v1/keys/fusion` 接收名称 `name` 和 2 至 64 个不同的 `source_key_ids`，不能嵌套融合 Key。来源无效时返回 `FUSION_SOURCES_INVALID`，模型名冲突时返回 `FUSION_MODEL_CONFLICT`。[创建接口](../backend/internal/handler/fusion_key.go)沿用普通 Key 的创建次数限制、首次明文和幂等重放脱敏规则。
 
