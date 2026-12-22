@@ -116,9 +116,12 @@ func (s *GatewayService) CompositeClientModels(ctx context.Context, group *Group
 	return items, nil
 }
 
+type fusionKeyWriter interface {
+	CreateFusion(context.Context, *APIKey, []FusionRoute) error
+}
+
 type fusionRepository interface {
 	FusionKeys(context.Context, int64, []int64, bool) ([]*APIKey, error)
-	CreateFusion(context.Context, *APIKey, []FusionRoute) error
 	FusionRoutes(context.Context, *APIKey) ([]FusionRoute, error)
 	FusionKeyForModel(context.Context, *APIKey, string) (*APIKey, error)
 }
@@ -137,7 +140,7 @@ func fusionModelIndex(ch *Channel, platform string) map[string]string {
 		if m.Pricing != nil && (m.Pricing.BillingMode == BillingModeImage || m.Pricing.BillingMode == BillingModeVideo) {
 			continue
 		}
-		if m.Platform != platform && !(platform == PlatformComposite && isConcreteRequestPlatform(m.Platform)) {
+		if m.Platform != platform && (platform != PlatformComposite || !isConcreteRequestPlatform(m.Platform)) {
 			continue
 		}
 		if m.Name == "" || strings.Contains(m.Name, "*") {
@@ -271,6 +274,10 @@ func (s *APIKeyService) CreateFusion(ctx context.Context, owner int64, name stri
 	if name == "" || len(ids) < 2 || len(ids) > 64 {
 		return nil, ErrFusionSources
 	}
+	writer, ok := s.apiKeyRepo.(fusionKeyWriter)
+	if !ok {
+		return nil, ErrAPIKeyAuthOverloaded
+	}
 	sources, err := s.FusionSources(ctx, owner, ids)
 	if err != nil {
 		return nil, err
@@ -297,7 +304,7 @@ func (s *APIKeyService) CreateFusion(ctx context.Context, owner int64, name stri
 		return nil, err
 	}
 	key := &APIKey{Key: token, Name: html.EscapeString(name), UserID: owner, Status: StatusActive}
-	if err := s.apiKeyRepo.(fusionRepository).CreateFusion(ctx, key, routes); err != nil {
+	if err := writer.CreateFusion(ctx, key, routes); err != nil {
 		return nil, err
 	}
 	return key, nil

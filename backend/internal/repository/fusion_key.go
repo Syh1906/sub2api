@@ -92,7 +92,7 @@ func (r *apiKeyRepository) FusionRoutes(ctx context.Context, key *service.APIKey
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var routes []service.FusionRoute
 	for rows.Next() {
 		var route service.FusionRoute

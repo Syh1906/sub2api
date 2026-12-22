@@ -32,6 +32,9 @@ type temporaryKeyStore interface {
 
 type ownedKeyReader interface {
 	GetOwnedKeyForAuth(context.Context, int64, int64) (*APIKey, error)
+}
+
+type fusionKeyReader interface {
 	IsFusionKeyID(context.Context, int64, int64) (bool, error)
 }
 
@@ -84,7 +87,11 @@ func (s *APIKeyService) IssueTemporaryKey(ctx context.Context, binding Temporary
 		return nil, ErrAPIKeyExpired
 	}
 	if key.GroupID == nil {
-		binding.Fusion, err = s.apiKeyRepo.(ownedKeyReader).IsFusionKeyID(ctx, binding.UserID, binding.KeyID)
+		reader, ok := s.apiKeyRepo.(fusionKeyReader)
+		if !ok {
+			return nil, ErrAPIKeyAuthOverloaded
+		}
+		binding.Fusion, err = reader.IsFusionKeyID(ctx, binding.UserID, binding.KeyID)
 		if err != nil {
 			return nil, err
 		}
