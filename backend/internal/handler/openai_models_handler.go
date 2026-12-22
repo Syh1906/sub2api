@@ -20,7 +20,7 @@ func (h *GatewayHandler) pinnedOpenAIModels(c *gin.Context, group *service.Group
 		return
 	}
 	etag := c.GetHeader("If-None-Match")
-	if c.Param("model") != "" {
+	if c.Param("model") != "" || c.Query("include_protocols") == "1" {
 		etag = "" // A collection ETag cannot validate a single-model representation.
 	}
 	response, account, err := h.openAIGatewayService.FetchPinnedOpenAIModelsList(
@@ -38,6 +38,23 @@ func (h *GatewayHandler) pinnedOpenAIModels(c *gin.Context, group *service.Group
 		return
 	}
 	setOpsSelectedAccount(c, account.ID, account.Platform)
+	if c.Param("model") == "" && c.Query("include_protocols") == "1" {
+		var list struct {
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(response.Body, &list) != nil || list.Data == nil {
+			writeOpenAIModelsError(c, http.StatusBadGateway, "upstream_error", "Invalid model catalogue")
+			return
+		}
+		ids := make([]string, 0, len(list.Data))
+		for _, model := range list.Data {
+			ids = append(ids, model.ID)
+		}
+		writeClientModels(c, group, ids)
+		return
+	}
 	writeOpenAIModelsResponse(c, response)
 }
 
@@ -75,6 +92,16 @@ func writeModelsListResponse(c *gin.Context, models any) {
 		return
 	}
 	writeRetrievedModel(c, body)
+}
+
+func writeClientModels(c *gin.Context, group *service.Group, ids []string) {
+	items := make([]service.ClientModel, 0, len(ids))
+	for _, id := range ids {
+		if protocols := service.TextModelProtocols(group, group.Platform, id); len(protocols) > 0 {
+			items = append(items, service.ClientModel{ID: id, Protocols: protocols})
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"object": "list", "data": items})
 }
 
 func writeRetrievedModel(c *gin.Context, body []byte) {

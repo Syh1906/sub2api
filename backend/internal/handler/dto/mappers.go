@@ -90,6 +90,7 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 		return nil
 	}
 	out := &APIKey{
+		Fusion:             k.IsFusion(),
 		ID:                 k.ID,
 		UserID:             k.UserID,
 		Key:                maskedKey(k.Key),

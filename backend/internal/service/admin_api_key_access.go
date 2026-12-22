@@ -25,6 +25,9 @@ func (in AdminAPIKeyAccess) HasAccessFields() bool {
 func (in AdminAPIKeyAccess) apply(key *APIKey) (APIKeyUpdateFields, error) {
 	var fields APIKeyUpdateFields
 	changingQuota := in.Quota != nil || in.QuotaIncrease != nil
+	if changingQuota && key.IsFusion() {
+		return fields, ErrFusionSources
+	}
 	if (in.Quota != nil && in.QuotaIncrease != nil) || changingQuota != (in.ExpectedQuota != nil) {
 		return fields, infraerrors.BadRequest("API_KEY_QUOTA_INPUT", "Provide one quota change and the current expected_quota")
 	}

@@ -549,7 +549,7 @@ func (*billedKeyRepo) GetKeyAndOwnerID(_ context.Context, id int64) (string, int
 }
 
 func TestTemporaryKeyBillingInvalidatesOriginalKeyCache(t *testing.T) {
-	for _, credential := range []string{"original-test-key", temporaryKeyPrefix + strings.Repeat("a", 64)} {
+	for _, credential := range []string{"original-test-key", temporaryKeyPrefix + strings.Repeat("a", 64), FusionKeyPrefix + strings.Repeat("b", 64)} {
 		cache := &authCacheStub{}
 		svc := NewAPIKeyService(&billedKeyRepo{}, nil, nil, nil, nil, cache, nil)
 		params := &postUsageBillingParams{

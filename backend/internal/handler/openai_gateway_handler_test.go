@@ -695,6 +695,11 @@ func TestOpenAIEnsureResponsesDependencies(t *testing.T) {
 }
 
 func TestResolveOpenAIMessagesDispatchMappedModel(t *testing.T) {
+	t.Run("fusion_keeps_requested_model", func(t *testing.T) {
+		key := &service.APIKey{Key: service.FusionKeyPrefix + "test", Group: &service.Group{Platform: service.PlatformOpenAI, AllowMessagesDispatch: true}}
+		require.Empty(t, resolveOpenAIMessagesDispatchMappedModel(nil, key, "claude-sonnet-4-5"))
+	})
+
 	t.Run("exact_claude_model_override_wins", func(t *testing.T) {
 		apiKey := &service.APIKey{
 			Group: &service.Group{

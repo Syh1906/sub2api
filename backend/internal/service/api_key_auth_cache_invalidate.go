@@ -5,9 +5,9 @@ import (
 	"log/slog"
 )
 
-// 结算可能晚于临时凭证过期。按计费记录的原 Key 编号定位认证缓存。
+// 临时凭证和融合 Key 的计费记录属于来源 Key，按来源编号清理认证缓存。
 func (s *APIKeyService) invalidateExhaustedKey(ctx context.Context, key *APIKey) {
-	if !IsTemporaryKey(key.Key) {
+	if !IsTemporaryKey(key.Key) && !key.IsFusion() {
 		s.InvalidateAuthCacheByKey(ctx, key.Key)
 		return
 	}

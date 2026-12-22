@@ -248,9 +248,15 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 		svcReq.RateLimit7d = *req.RateLimit7d
 	}
 
+	respondCreatedKey(c, "user.api_keys.create.once", req, func(ctx context.Context) (*service.APIKey, error) {
+		return h.apiKeyService.Create(ctx, subject.UserID, svcReq)
+	})
+}
+
+func respondCreatedKey(c *gin.Context, scope string, req any, create func(context.Context) (*service.APIKey, error)) {
 	var created *dto.APIKey
-	data, ok := userIdempotentResult(c, "user.api_keys.create.once", req, service.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
-		key, err := h.apiKeyService.Create(ctx, subject.UserID, svcReq)
+	data, ok := userIdempotentResult(c, scope, req, service.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
+		key, err := create(ctx)
 		if err != nil {
 			return nil, err
 		}

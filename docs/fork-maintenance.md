@@ -65,6 +65,20 @@ v0.2.22-fork.18 的账户服务支持 Waffo 和 Creem 两个积分购买渠道�
 
 ## 自有功能与修复
 
+### 个人融合 Key（未发布）
+
+登录用户通过 `GET /api/v1/keys/fusion` 获取本人可用的普通 Key 和分组已发布的模型。来源只显示尾号。`POST /api/v1/keys/fusion` 接收名称 `name` 和 2 至 64 个不同的 `source_key_ids`，不能嵌套融合 Key。来源无效时返回 `FUSION_SOURCES_INVALID`，模型名冲突时返回 `FUSION_MODEL_CONFLICT`。[创建接口](../backend/internal/handler/fusion_key.go)沿用普通 Key 的创建次数限制、首次明文和幂等重放脱敏规则。
+
+[服务](../backend/internal/service/fusion_key.go)在创建时固定模型名、来源编号和原分组。[数据库迁移](../backend/migrations/260_api_key_fusion_routes.sql)建立映射表，按融合 Key 编号和型号唯一定位来源。映射中不保存来源凭据。先升级全部模型入口，再允许用户创建融合 Key。回退到不识别融合 Key 的版本前，应先停用融合 Key 并撤销相关临时凭证。
+
+[鉴权中间件](../backend/internal/server/middleware/fusion_key.go)处理模型目录及 HTTP 文字调用，支持流式响应。请求使用来源 Key 的当前权限、额度、分组和用量归属。来源不可用、换组或型号下架时拒绝相关请求，不切换来源。要纳入新型号需重新创建融合 Key。删除融合 Key 时保留普通 Key，删除普通 Key 时只移除相关映射。
+
+`GET /v1/models?include_protocols=1` 为每个文字模型提供 `supported_protocols`，取值为 `chat_completions`、`responses`、`messages` 和 `gemini`。复合分组同时检查显式路由的端点和目标平台。融合 Key 的临时凭证在此查询中还能读取对应的 `source_key_id`，用于核对本人用量。长期凭证不返回该编号。原生 Gemini 目录排除不支持其接口的来源。渠道读取失败时，融合目录在短缓存期内继续报告读取错误。
+
+融合请求禁用备用分组、Messages 的分组型号替换和显式生图，保留来源渠道及账号原有的公开别名映射。普通 Key 仍遵循原分组设置。
+
+[路由测试](../backend/internal/repository/fusion_key_test.go)覆盖归属、同名冲突、事务回滚、临时凭证、模型列表、分组授权、来源限额和删除。[PostgreSQL 集成测试](../backend/internal/repository/api_key_repo_integration_test.go)复用同一组场景。额度测试使用模拟请求，未调用真实上游。
+
 ### 临时调用凭证与接入协议（v0.2.22-fork.17）
 
 登录用户通过 `POST /api/v1/keys/:id/temporary` 为自己的有效 API Key 获取临时凭证。响应只包含 `credential` 和 `expires_at`。临时凭证最长有效 15 分钟，且不超过原 Key 的到期时间。原 Key 的完整值仍只在首次创建成功时返回。

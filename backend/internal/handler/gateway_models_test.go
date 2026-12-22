@@ -1734,6 +1734,12 @@ func TestGatewayModels_CompositeExactRoutesRespectTypeSafeIsolation(t *testing.T
 					"systemone-any-alias", "systemone-responses-alias", "systemone-legacy-alias", "jev-latest", "responses-alias", "image-alias",
 				}}
 			}
+			setup := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(setup)
+			c.Request = httptest.NewRequest(http.MethodGet, "/v1/models?include_protocols=1", nil)
+			c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{Group: group})
+			h.Models(c)
+			require.JSONEq(t, `{"object":"list","data":[{"id":"responses-alias","supported_protocols":["responses"]}]}`, setup.Body.String())
 			for _, codex := range []bool{false, true} {
 				rec := httptest.NewRecorder()
 				ctx, _ := gin.CreateTestContext(rec)

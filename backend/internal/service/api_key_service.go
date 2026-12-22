@@ -289,6 +289,7 @@ type RateLimitCacheInvalidator interface {
 }
 
 type APIKeyService struct {
+	fusionCatalog             FusionCatalog
 	apiKeyRepo                APIKeyRepository
 	userRepo                  UserRepository
 	groupRepo                 GroupRepository
@@ -385,16 +386,18 @@ func (s *APIKeyService) compileAPIKeyIPRules(apiKey *APIKey) {
 
 // GenerateKey 生成随机API Key
 func (s *APIKeyService) GenerateKey() (string, error) {
+	prefix := s.cfg.Default.APIKeyPrefix
+	if prefix == "" {
+		prefix = "sk-"
+	}
+	return generateAPIKey(prefix)
+}
+
+func generateAPIKey(prefix string) (string, error) {
 	// 生成32字节随机数据
 	bytes := make([]byte, 32)
 	if _, err := rand.Read(bytes); err != nil {
 		return "", fmt.Errorf("generate random bytes: %w", err)
-	}
-
-	// 转换为十六进制字符串并添加前缀
-	prefix := s.cfg.Default.APIKeyPrefix
-	if prefix == "" {
-		prefix = "sk-"
 	}
 
 	key := prefix + hex.EncodeToString(bytes)
@@ -807,6 +810,11 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	// 验证所有权
 	if apiKey.UserID != userID {
 		return nil, ErrAPIKeyNotFound
+	}
+	if apiKey.IsFusion() && (req.GroupID != nil || req.IPWhitelist != nil || req.IPBlacklist != nil ||
+		req.Quota != nil || req.ExpiresAt != nil || req.ClearExpiration || req.ResetQuota != nil ||
+		req.RateLimit5h != nil || req.RateLimit1d != nil || req.RateLimit7d != nil || req.ResetRateLimitUsage != nil) {
+		return nil, ErrFusionSources
 	}
 
 	// 验证 IP 白名单格式

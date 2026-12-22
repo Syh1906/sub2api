@@ -199,7 +199,7 @@ func openAIAccountScheduleModel(c *gin.Context, account *service.Account, forwar
 }
 
 func resolveOpenAIMessagesDispatchMappedModel(c *gin.Context, apiKey *service.APIKey, requestedModel string) string {
-	if apiKey == nil || apiKey.Group == nil {
+	if apiKey == nil || apiKey.Group == nil || apiKey.IsFusion() {
 		return ""
 	}
 	// composite 解析到 grok/CN/OpenCode 目标时调度级映射不适用（Group 级映射的

@@ -13,6 +13,7 @@ const temporaryKeyPrefix = "sk-tmp."
 const temporaryKeyLifetime = 15 * time.Minute
 
 type TemporaryKeyBinding struct {
+	Fusion         bool `json:",omitempty"`
 	UserID         int64
 	KeyID          int64
 	SessionID      string
@@ -31,6 +32,7 @@ type temporaryKeyStore interface {
 
 type ownedKeyReader interface {
 	GetOwnedKeyForAuth(context.Context, int64, int64) (*APIKey, error)
+	IsFusionKeyID(context.Context, int64, int64) (bool, error)
 }
 
 func IsTemporaryKey(key string) bool { return strings.HasPrefix(key, temporaryKeyPrefix) }
@@ -81,6 +83,12 @@ func (s *APIKeyService) IssueTemporaryKey(ctx context.Context, binding Temporary
 	if ttl < time.Millisecond {
 		return nil, ErrAPIKeyExpired
 	}
+	if key.GroupID == nil {
+		binding.Fusion, err = s.apiKeyRepo.(ownedKeyReader).IsFusionKeyID(ctx, binding.UserID, binding.KeyID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var buf [32]byte
 	if _, err := rand.Read(buf[:]); err != nil {
 		return nil, err
@@ -113,6 +121,7 @@ func (s *APIKeyService) resolveTemporaryKey(ctx context.Context, token string) (
 	if key.User.TokenVersion != binding.SessionVersion {
 		return nil, ErrAPIKeyNotFound
 	}
+	key.fusion = binding.Fusion
 	key.Key = token
 	s.compileAPIKeyIPRules(key)
 	return key, nil

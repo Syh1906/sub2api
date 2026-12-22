@@ -33,6 +33,10 @@ func TestAPIKeyRepoSuite(t *testing.T) {
 	suite.Run(t, new(APIKeyRepoSuite))
 }
 
+func TestFusionPostgres(t *testing.T) {
+	testFusionRouting(t, newAPIKeyRepositoryWithSQL(integrationEntClient, integrationDB), integrationEntClient)
+}
+
 // --- Create / GetByID / GetByKey ---
 
 func (s *APIKeyRepoSuite) TestCreate() {

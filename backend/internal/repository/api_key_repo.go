@@ -135,8 +135,8 @@ func (r *apiKeyRepository) GetOwnedKeyForAuth(ctx context.Context, userID, keyID
 	return r.getForAuth(ctx, r.activeQuery().Where(apikey.IDEQ(keyID), apikey.UserIDEQ(userID)), user.FieldSessionVersion, user.FieldPasswordHash)
 }
 
-func (r *apiKeyRepository) getForAuth(ctx context.Context, query *dbent.APIKeyQuery, sessionFields ...string) (*service.APIKey, error) {
-	m, err := query.Select(
+func authKeyQuery(query *dbent.APIKeyQuery, sessionFields ...string) *dbent.APIKeyQuery {
+	return query.Select(
 		apikey.FieldID,
 		apikey.FieldUserID,
 		apikey.FieldGroupID,
@@ -242,8 +242,11 @@ func (r *apiKeyRepository) getForAuth(ctx context.Context, query *dbent.APIKeyQu
 				// OpenAI 选号从 ctx 分组读取隐私门，漏选会放行未设置隐私的账号。
 				group.FieldRequirePrivacySet,
 			)
-		}).
-		Only(ctx)
+		})
+}
+
+func (r *apiKeyRepository) getForAuth(ctx context.Context, query *dbent.APIKeyQuery, sessionFields ...string) (*service.APIKey, error) {
+	m, err := authKeyQuery(query, sessionFields...).Only(ctx)
 	if err != nil {
 		if dbent.IsNotFound(err) {
 			return nil, service.ErrAPIKeyNotFound
@@ -418,7 +421,7 @@ func (r *apiKeyRepository) DeleteWithAudit(ctx context.Context, id int64) error 
 func (r *apiKeyRepository) deleteWithTombstone(ctx context.Context, exec *dbent.Client, id int64, tombstoneKey string) error {
 	res, err := exec.ExecContext(ctx, `
 		UPDATE api_keys
-		SET key = $1, deleted_at = NOW(), updated_at = NOW()
+		SET key = $1, deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $2 AND deleted_at IS NULL`, tombstoneKey, id)
 	if err != nil {
 		return err
@@ -440,7 +443,9 @@ func (r *apiKeyRepository) deleteWithTombstone(ctx context.Context, exec *dbent.
 		}
 		return service.ErrAPIKeyNotFound
 	}
-	return nil
+	// 软删除不会触发外键级联。同步清除映射，保留其他来源和用量记录。
+	_, err = exec.ExecContext(ctx, "DELETE FROM api_key_fusion_routes WHERE fusion_key_id=$1 OR source_key_id=$1", id)
+	return err
 }
 
 func (r *apiKeyRepository) apiKeyListByUserIDQuery(userID int64, filters service.APIKeyListFilters) *dbent.APIKeyQuery {

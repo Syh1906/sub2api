@@ -25,6 +25,27 @@ func performOrdinaryPinnedModelsRequest(t *testing.T, codex *OpenAIGatewayHandle
 	return recorder
 }
 
+func TestModelListClientProtocols(t *testing.T) {
+	for _, query := range []string{"", "?include_protocols=1"} {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/models"+query, nil)
+		group := &service.Group{ID: 15, Platform: service.PlatformOpenAI}
+		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{Group: group})
+		h := newGatewayModelsHandlerForTest(&gatewayModelsAccountRepoStub{})
+		h.Models(c)
+		if query == "" {
+			require.NotContains(t, recorder.Body.String(), "supported_protocols")
+		} else {
+			require.NotContains(t, recorder.Body.String(), "gpt-image")
+			result := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(result)
+			writeClientModels(ctx, group, []string{"gpt-image-1", "gemini-pro-image", "chat-a"})
+			require.JSONEq(t, `{"data":[{"id":"chat-a","supported_protocols":["chat_completions","responses"]}],"object":"list"}`, result.Body.String())
+		}
+	}
+}
+
 func ordinaryPinnedModelIDs(t *testing.T, recorder *httptest.ResponseRecorder) []string {
 	t.Helper()
 	var response gatewayModelsResponseForTest
@@ -60,6 +81,10 @@ func TestOrdinaryPinnedModelsUsesSelectedAccountsAndFinalETag(t *testing.T) {
 	require.Equal(t, http.StatusNotModified, alias.Code)
 	require.Empty(t, alias.Body.String())
 	require.Equal(t, []int64{2, 3}, upstream.accountIDs(), "fresh requests must not hit upstream")
+	setup := performOrdinaryPinnedModelsRequest(t, h, group, "/v1/models?include_protocols=1", first.Header().Get("ETag"))
+	require.Equal(t, http.StatusOK, setup.Code)
+	require.JSONEq(t, `{"object":"list","data":[{"id":"special-model","supported_protocols":["chat_completions","responses"]}]}`, setup.Body.String())
+	require.Equal(t, []int64{2, 3}, upstream.accountIDs())
 
 	otherGroup := *group
 	otherGroup.ID++

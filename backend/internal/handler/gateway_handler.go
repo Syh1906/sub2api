@@ -1185,8 +1185,18 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		return
 	}
 
+	clientCatalog := c.Param("model") == "" && c.Query("include_protocols") == "1" && apiKey != nil && apiKey.Group != nil
 	if platform == service.PlatformComposite {
-		availableModels := h.compositeAvailableModels(c.Request.Context(), groupID, "", true)
+		if clientCatalog {
+			items, err := h.CompositeClientModels(c.Request.Context(), apiKey.Group)
+			if err != nil {
+				writeOpenAIModelsError(c, http.StatusServiceUnavailable, "api_error", "Model routing is temporarily unavailable")
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"object": "list", "data": items})
+			return
+		}
+		availableModels := h.compositeAvailableModels(c.Request.Context(), groupID, "", true, nil)
 		if apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
 			source := availableModels
 			if len(source) == 0 {
@@ -1205,6 +1215,16 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 
 	// Get available models from account configurations for the selected group platform.
 	availableModels := h.gatewayService.GetAvailableModels(c.Request.Context(), groupID, platform)
+	if clientCatalog {
+		if apiKey.Group.ModelAllowlistEnabled() {
+			source := modelListingSource(platform, availableModels, defaultModelIDsForPlatform(platform))
+			availableModels = apiKey.Group.ModelAllowlist.FilterForListing(source)
+		} else if len(availableModels) == 0 && (platform != service.PlatformOpenAI || availableModels == nil) {
+			availableModels = defaultModelIDsForPlatform(platform)
+		}
+		writeClientModels(c, apiKey.Group, availableModels)
+		return
+	}
 	if apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
 		source := modelListingSource(platform, availableModels, defaultModelIDsForPlatform(platform))
 		writeAllowlistedModelsList(c, platform, apiKey.Group.ModelAllowlist.FilterForListing(source))
@@ -1285,7 +1305,7 @@ func (h *GatewayHandler) codexModelIDsForGroup(ctx context.Context, group *servi
 		platform = group.Platform
 	}
 	if platform == service.PlatformComposite {
-		availableModels := h.compositeAvailableModels(ctx, groupID, service.CompositeRouteEndpointResponses, false)
+		availableModels := h.compositeAvailableModels(ctx, groupID, service.CompositeRouteEndpointResponses, false, nil)
 		fallbackModels := defaultCodexModelIDsForPlatform(service.PlatformComposite)
 		models := availableModels
 		if len(models) == 0 {
@@ -1311,10 +1331,16 @@ func (h *GatewayHandler) codexModelIDsForGroup(ctx context.Context, group *servi
 	return fallbackModels
 }
 
+func (h *GatewayHandler) CompositeClientModels(ctx context.Context, group *service.Group) ([]service.ClientModel, error) {
+	platforms := make(map[string]string)
+	names := h.compositeAvailableModels(ctx, &group.ID, "", true, platforms)
+	return h.gatewayService.CompositeClientModels(ctx, group, names, platforms)
+}
+
 // compositeAvailableModels lists the models the composite group can serve.
 // includeSystemOne adds TypeSafe models, which only work through /v1/systemone;
 // LLM client catalogs (Codex) must exclude them.
-func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *int64, endpoint string, includeSystemOne bool) []string {
+func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *int64, endpoint string, includeSystemOne bool, platforms map[string]string) []string {
 	if h == nil || h.gatewayService == nil {
 		return nil
 	}
@@ -1342,8 +1368,15 @@ func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *
 				continue
 			}
 			seen[model] = struct{}{}
+			if platforms != nil {
+				platforms[model] = platform
+			}
 			models = append(models, model)
 		}
+	}
+	// 客户端目录还需要路由的端点、目标平台，统一在生成协议列表时加载。
+	if platforms != nil {
+		return models
 	}
 	// A route can expose a public ID that no account model mapping contains.
 	// On lookup failure, retain the existing account-derived catalog only.
