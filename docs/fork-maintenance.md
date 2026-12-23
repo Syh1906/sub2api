@@ -31,9 +31,9 @@ v0.2.22-fork.18 引入分组定价接口，接口版本为 1。沿用现有分�
 - 模型广场按组返回 `quote_valid_ms`，表示本次报价最多可复用的毫秒数。客户端按最早期限重新取价。秒级时段、订阅高峰以及时区偏移变化都可能提前结束有效期。
 - [计费测试](../backend/internal/service/group_pricing_rule_test.go)覆盖目录更新、时段边界、节假日、阶梯、免费档、出图数量、型号映射及两条网关计费路径。[接口测试](../backend/internal/handler/admin/channel_handler_test.go)覆盖分组型号隔离及报价来源。未验证实际账户扣费。
 
-### 模型广场的官方谷价（未发布）
+### 模型广场的官方谷价（v0.2.22-fork.21）
 
-`v0.2.22-fork.20` 尚未提供谷价字段。支持官方峰谷定价的 DeepSeek 型号在 `GET /api/v1/model-plaza` 的模型条目中新增 `official_off_peak_pricing`，供客户端跨时段比较费用。输入、输出和缓存读取均按每 Token 美元计价。其他型号省略该字段。
+从 [v0.2.22-fork.21](https://github.com/Syh1906/sub2api/releases/tag/v0.2.22-fork.21) 起，支持官方峰谷定价的 DeepSeek 型号在 `GET /api/v1/model-plaza` 的模型条目中新增 `official_off_peak_pricing`，供客户端跨时段比较费用。输入、输出和缓存读取均按每 Token 美元计价。其他型号省略该字段。
 
 [模型广场服务](../backend/internal/service/model_plaza_service.go)从厂商报价取谷价，保留原有的 `official_pricing`、同步目录参考价和分组计费规则。[响应转换](../backend/internal/handler/model_plaza_handler.go)只返回公开价格字段。无需数据库迁移。
 
