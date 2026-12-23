@@ -145,6 +145,24 @@ func TestToModelPlazaGroupDTO_UserRateAndFieldWhitelist(t *testing.T) {
 	require.False(t, hasBasis, "单档模型不输出 long_context_basis")
 	_, hasTimePricing := model["time_pricing"]
 	require.False(t, hasTimePricing, "无分时时不输出 time_pricing")
+	_, hasOffPeak := model["official_off_peak_pricing"]
+	require.False(t, hasOffPeak, "无官方峰谷定价时不输出 official_off_peak_pricing")
+
+	g.Models[0].OfficialOffPeakPricing = &service.PlazaOfficialPricing{
+		InputPrice:     testPtr(1.5e-7),
+		OutputPrice:    testPtr(6e-7),
+		CacheReadPrice: testPtr(3e-9),
+	}
+	rawWithOffPeak, err := json.Marshal(toModelPlazaGroupDTO(&g, nil))
+	require.NoError(t, err)
+	var decodedWithOffPeak map[string]any
+	require.NoError(t, json.Unmarshal(rawWithOffPeak, &decodedWithOffPeak))
+	modelWithOffPeak := decodedWithOffPeak["models"].([]any)[0].(map[string]any)
+	offPeak := modelWithOffPeak["official_off_peak_pricing"].(map[string]any)
+	require.InDelta(t, 1.5e-7, offPeak["input_price"].(float64), 1e-15)
+	require.InDelta(t, 6e-7, offPeak["output_price"].(float64), 1e-15)
+	require.InDelta(t, 3e-9, offPeak["cache_read_price"].(float64), 1e-15)
+	g.Models[0].OfficialOffPeakPricing = nil
 
 	// 无专属倍率:user_rate_multiplier 整个字段省略
 	dtoNoRate := toModelPlazaGroupDTO(&g, nil)

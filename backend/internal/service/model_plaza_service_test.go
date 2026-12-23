@@ -590,3 +590,89 @@ func TestListGroups_TimePricingPassthrough(t *testing.T) {
 		require.InDelta(t, 0.42e-6, *m.Pricing.OutputPrice, 1e-15, "标准输出单价 %s", at)
 	}
 }
+
+type stubFollowClientCatalog struct {
+	items []UpstreamDeliverableModel
+}
+
+func (s stubFollowClientCatalog) FollowClientCatalogSellableModels(_ context.Context, _ *Group) ([]UpstreamDeliverableModel, bool) {
+	return s.items, true
+}
+
+func TestListGroups_ScheduledOfficialOffPeakPricing(t *testing.T) {
+	channels := []Channel{{
+		ID: 1, Name: "ch", Status: StatusActive, GroupIDs: []int64{10},
+		ModelPricing: []ChannelModelPricing{
+			{
+				Platform: PlatformDeepseek, Models: []string{"deepseek-v4.1-flash"}, BillingMode: BillingModeToken,
+				InputPrice: testPtrFloat64(deepseekFlashOffPeakInputPrice), OutputPrice: testPtrFloat64(deepseekFlashOffPeakOutputPrice),
+				CacheReadPrice: testPtrFloat64(deepseekFlashOffPeakCacheRead),
+			},
+			{
+				Platform: PlatformDeepseek, Models: []string{"deepseek-custom-flat"}, BillingMode: BillingModeToken,
+				InputPrice: testPtrFloat64(1e-6), OutputPrice: testPtrFloat64(2e-6),
+			},
+		},
+	}}
+	groups := []Group{{ID: 10, Name: "cn", Platform: PlatformDeepseek, RateMultiplier: 1}}
+	svc := newPlazaServiceWithBilling(channels, groups, map[int64]string{10: PlatformDeepseek}, nil)
+	loc := time.FixedZone("Asia/Shanghai", 8*3600)
+
+	// 北京时间工作日 10:00（02:00 UTC）为官方高峰，当前官方价翻倍，官方谷价保持低谷基准；非峰谷型号不输出官方谷价。
+	peakOut, err := svc.listGroupsAt(t.Context(), time.Date(2026, 12, 23, 10, 0, 0, 0, loc))
+	require.NoError(t, err)
+	require.Len(t, peakOut, 1)
+	peakByName := plazaModelsByName(peakOut[0].Models)
+	peakModel := peakByName["deepseek-v4.1-flash"]
+	require.NotNil(t, peakModel.OfficialPricing)
+	require.NotNil(t, peakModel.OfficialOffPeakPricing)
+	require.InDelta(t, deepseekFlashOffPeakInputPrice*deepSeekPeakFactor, *peakModel.OfficialPricing.InputPrice, 1e-15)
+	require.InDelta(t, deepseekFlashOffPeakOutputPrice*deepSeekPeakFactor, *peakModel.OfficialPricing.OutputPrice, 1e-15)
+	require.InDelta(t, deepseekFlashOffPeakInputPrice, *peakModel.OfficialOffPeakPricing.InputPrice, 1e-15)
+	require.InDelta(t, deepseekFlashOffPeakOutputPrice, *peakModel.OfficialOffPeakPricing.OutputPrice, 1e-15)
+	require.InDelta(t, deepseekFlashOffPeakCacheRead, *peakModel.OfficialOffPeakPricing.CacheReadPrice, 1e-15)
+	require.Contains(t, peakByName, "deepseek-custom-flat")
+	require.Nil(t, peakByName["deepseek-custom-flat"].OfficialOffPeakPricing)
+
+	// 北京时间工作日 20:00（12:00 UTC）为官方低谷，两者均为谷价且仍输出官方谷价字段。
+	offPeakOut, err := svc.listGroupsAt(t.Context(), time.Date(2026, 12, 23, 20, 0, 0, 0, loc))
+	require.NoError(t, err)
+	require.Len(t, offPeakOut, 1)
+	offPeakByName := plazaModelsByName(offPeakOut[0].Models)
+	offPeakModel := offPeakByName["deepseek-v4.1-flash"]
+	require.NotNil(t, offPeakModel.OfficialPricing)
+	require.NotNil(t, offPeakModel.OfficialOffPeakPricing)
+	require.InDelta(t, deepseekFlashOffPeakInputPrice, *offPeakModel.OfficialPricing.InputPrice, 1e-15)
+	require.InDelta(t, deepseekFlashOffPeakInputPrice, *offPeakModel.OfficialOffPeakPricing.InputPrice, 1e-15)
+
+	// 跟随客户端协议目录已填充 OfficialPricing 时，峰谷型号仍应补齐 OfficialOffPeakPricing，非峰谷型号留空。
+	followSvc := newPlazaServiceWithBilling(nil, []Group{{ID: 20, Name: "sync", Platform: PlatformOpenAI, RateMultiplier: 1}}, map[int64]string{20: PlatformOpenAI}, nil)
+	followSvc.SetFollowClientCatalogProvider(stubFollowClientCatalog{
+		items: []UpstreamDeliverableModel{
+			{
+				ID: "deepseek-v4.1-flash",
+				Pricing: &UpstreamDeliverablePricing{
+					Input: testPtrFloat64(0.25), Output: 1.00, Unit: "per_1m_tokens", Currency: "USD",
+				},
+			},
+			{
+				ID: "flat-synced-model",
+				Pricing: &UpstreamDeliverablePricing{
+					Input: testPtrFloat64(1.0), Output: 2.0, Unit: "per_1m_tokens", Currency: "USD",
+				},
+			},
+		},
+	})
+	syncOut, err := followSvc.listGroupsAt(t.Context(), time.Date(2026, 12, 23, 10, 0, 0, 0, loc))
+	require.NoError(t, err)
+	require.Len(t, syncOut, 1)
+	syncByName := plazaModelsByName(syncOut[0].Models)
+	synced := syncByName["deepseek-v4.1-flash"]
+	require.NotNil(t, synced.OfficialPricing)
+	require.InDelta(t, 0.25e-6, *synced.OfficialPricing.InputPrice, 1e-15)
+	require.InDelta(t, 1e-6, *synced.OfficialPricing.OutputPrice, 1e-15)
+	require.NotNil(t, synced.OfficialOffPeakPricing)
+	require.InDelta(t, deepseekFlashOffPeakInputPrice, *synced.OfficialOffPeakPricing.InputPrice, 1e-15)
+	require.Contains(t, syncByName, "flat-synced-model")
+	require.Nil(t, syncByName["flat-synced-model"].OfficialOffPeakPricing)
+}

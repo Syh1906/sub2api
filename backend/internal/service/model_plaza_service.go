@@ -23,13 +23,14 @@ type PlazaOfficialPricing struct {
 
 // PlazaModel 模型广场中单个模型条目：按实收口径合成的展示定价 + 官方参考价。
 type PlazaModel struct {
-	SupportedProtocols []string
-	useReferencePrice  bool
-	Name               string
-	Platform           string
-	Pricing            *ChannelModelPricing
-	OfficialPricing    *PlazaOfficialPricing
-	VendorReference    *VendorPriceReference
+	SupportedProtocols     []string
+	useReferencePrice      bool
+	Name                   string
+	Platform               string
+	Pricing                *ChannelModelPricing
+	OfficialPricing        *PlazaOfficialPricing
+	OfficialOffPeakPricing *PlazaOfficialPricing
+	VendorReference        *VendorPriceReference
 	// LongContextBasis 多档时的计价基准（整单 / 仅超出部分），单档为空。
 	LongContextBasis ContextPricingBasis
 	// TimePricing 计费会生效的分时倍率时段；无分时为 nil。
@@ -302,13 +303,22 @@ func (s *ModelPlazaService) listGroupsAt(ctx context.Context, now time.Time) ([]
 					deadline = nextPriceBoundary(now, deadline, schedule.Timezone, p.StartTime, p.EndTime)
 				}
 			}
-			if m.OfficialPricing != nil {
+			if isScheduledDeepSeek(m.Name) {
+				quote := s.pricingService.officialQuoteAt(m.Name, now)
+				m.OfficialOffPeakPricing = &PlazaOfficialPricing{
+					InputPrice:     quote.Base.Input,
+					OutputPrice:    quote.Base.Output,
+					CacheReadPrice: quote.Base.CacheRead,
+				}
+				// 同步目录提供的参考价独立于厂商谷价，保留其原始报价。
+				if m.OfficialPricing == nil {
+					v := quote.current()
+					m.VendorReference = v
+					m.OfficialPricing = &PlazaOfficialPricing{InputPrice: v.Input, OutputPrice: v.Output, CacheReadPrice: v.CacheRead}
+				}
 				continue
 			}
-			if isScheduledDeepSeek(m.Name) {
-				v := s.pricingService.officialQuoteAt(m.Name, now).current()
-				m.VendorReference = v
-				m.OfficialPricing = &PlazaOfficialPricing{InputPrice: v.Input, OutputPrice: v.Output, CacheReadPrice: v.CacheRead}
+			if m.OfficialPricing != nil {
 				continue
 			}
 			m.VendorReference = s.pricingService.VendorReference(m.Name)

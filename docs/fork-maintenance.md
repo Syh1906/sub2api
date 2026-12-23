@@ -31,6 +31,16 @@ v0.2.22-fork.18 引入分组定价接口，接口版本为 1。沿用现有分�
 - 模型广场按组返回 `quote_valid_ms`，表示本次报价最多可复用的毫秒数。客户端按最早期限重新取价。秒级时段、订阅高峰以及时区偏移变化都可能提前结束有效期。
 - [计费测试](../backend/internal/service/group_pricing_rule_test.go)覆盖目录更新、时段边界、节假日、阶梯、免费档、出图数量、型号映射及两条网关计费路径。[接口测试](../backend/internal/handler/admin/channel_handler_test.go)覆盖分组型号隔离及报价来源。未验证实际账户扣费。
 
+### 模型广场的官方谷价（未发布）
+
+`v0.2.22-fork.20` 尚未提供谷价字段。支持官方峰谷定价的 DeepSeek 型号在 `GET /api/v1/model-plaza` 的模型条目中新增 `official_off_peak_pricing`，供客户端跨时段比较费用。输入、输出和缓存读取均按每 Token 美元计价。其他型号省略该字段。
+
+[模型广场服务](../backend/internal/service/model_plaza_service.go)从厂商报价取谷价，保留原有的 `official_pricing`、同步目录参考价和分组计费规则。[响应转换](../backend/internal/handler/model_plaza_handler.go)只返回公开价格字段。无需数据库迁移。
+
+[服务测试](../backend/internal/service/model_plaza_service_test.go)与[接口测试](../backend/internal/handler/model_plaza_handler_test.go)均通过，覆盖高峰、低谷、同步目录与厂商报价不同、谷价字段序列化和省略条件。未验证真实扣费。
+
+谷价字段是本 fork 对上游模型广场接口的扩展。同步上游时，核对官方谷价和当期参考价能否独立返回，确认同步目录的原有报价未被覆盖。
+
 ## Waffo Pancake 一次性积分商品
 
 v0.2.22-fork.18 的账户服务支持 Waffo 和 Creem 两个积分购买渠道。Waffo 另需从同一版本的 `deploy/waffo/` 构建 SDK 服务。从 fork.17 升级沿用现有订单、兑换码和退款冻结记录，无需数据库迁移。
