@@ -155,7 +155,7 @@ func TestFollowClientCatalogReferencePricingAndPlaza(t *testing.T) {
 	require.InDelta(t, 0.5e-6, p.CacheReadInputTokenCost, 1e-12)
 	p.InputCostPerToken = 99
 	groups := &followCatalogGroups{group: group}
-	plaza := NewModelPlazaService(followCatalogChannels{}, groups, svc.billingService.pricingService, svc.billingService, svc.resolver)
+	plaza := NewModelPlazaService(followCatalogChannels{}, groups, nil, nil, svc.billingService.pricingService, svc.billingService, svc.resolver)
 	plaza.SetFollowClientCatalogProvider(svc)
 	for _, want := range []float64{2e-6, 9e-6} {
 		if want == 9e-6 {

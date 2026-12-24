@@ -41,6 +41,17 @@ v0.2.22-fork.18 引入分组定价接口，接口版本为 1。沿用现有分�
 
 谷价字段是本 fork 对上游模型广场接口的扩展。同步上游时，核对官方谷价和当期参考价能否独立返回，确认同步目录的原有报价未被覆盖。
 
+### 分组与模型能力目录（未发布）
+
+新增登录态只读接口 `GET /api/v1/groups/models`，按当前用户可见分组返回有效倍率、运营属性及组内模型能力参数（建议上下文、最大输出、支持的思考档位、读图能力），独立于 `model_plaza_enabled` 开关，无需数据库迁移。
+
+- [用户路由](../backend/internal/server/routes/user.go)与[响应处理](../backend/internal/handler/group_models_handler.go)复用可见分组权限与用户个人倍率（显式零倍率有效），依据 `Accept-Language` 本地化分组名称与说明并输出 `Vary: Accept-Language`，按有效倍率升序排列并保留空模型可见分组。
+- [聚合服务](../backend/internal/service/group_models_service.go)统一执行分组模型白名单过滤，按「随客上游动态目录 → 组内活跃可调度账号元数据全量交集 → [内置价格目录元数据](../backend/internal/service/pricing_service.go)与模型族能力兜底 → 分组推理策略拒绝裁剪」汇聚能力；跨账号明确否定、冲突或部分未知时保持未知并锁定兜底回填，非对话模型与媒体/向量精确路由保持四项能力为空。复合分组逐端点解析目标平台、上游模型与二次渠道映射，策略匹配名与能力查找名分离，并支持通配符渠道映射。
+- [随客目录同步](../backend/internal/service/openai_follow_client_protocol_catalog.go)扩展 `/models` 查询参数 `include=context_length,max_output_tokens,input_modalities,reasoning,supported_reasoning_levels,capabilities,modalities`，在单账号内归约可选展示能力字段（核心协议与定价字段解码失败仍向上报错以保留上次快照）。
+- [聚合服务测试](../backend/internal/service/group_models_service_test.go)、[接口测试](../backend/internal/handler/group_models_handler_test.go)与[随客目录测试](../backend/internal/service/openai_follow_client_catalog_test.go)覆盖白名单、多账号顺序无关冲突、混合随客/直连上限收敛、复合多端点与二次映射、通配符映射、JSON `null` 语义及核心字段快照保护。未验证真实数据库与上游进程联调。
+
+本接口是本 fork 对上游用户目录能力的扩展。同步上游时，核对分组白名单、复合路由解析、推理策略排序函数 `reasoningEffortRank` 及随客目录 `include` 参数未被覆写。
+
 ## Waffo Pancake 一次性积分商品
 
 v0.2.22-fork.18 的账户服务支持 Waffo 和 Creem 两个积分购买渠道。Waffo 另需从同一版本的 `deploy/waffo/` 构建 SDK 服务。从 fork.17 升级沿用现有订单、兑换码和退款冻结记录，无需数据库迁移。

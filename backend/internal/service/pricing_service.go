@@ -272,6 +272,24 @@ type LiteLLMModelPricing struct {
 	// 此类条目只可用于图片计费，token 计费必须回退到 fallback 或 fail-closed，
 	// 否则 token 流量会被按 $0 计费。零值（false）表示条目具备 token 价格。
 	TokenPricingAbsent bool `json:"-"`
+
+	// metadata 保留目录条目中的只读模型能力字段（上下文、最大输出、视觉与思考档位），不参与任何计费计算。
+	metadata *LiteLLMModelMetadata `json:"-"`
+}
+
+// LiteLLMModelMetadata 表示从模型目录 JSON 提取的只读能力元数据。
+type LiteLLMModelMetadata struct {
+	Mode                     string
+	ContextWindow            int64
+	MaxOutputTokens          int64
+	SupportsVision           *bool
+	SupportedModalities      []string
+	SupportsReasoning        *bool
+	SupportsNoneReasoning    *bool
+	SupportsMinimalReasoning *bool
+	SupportsLowReasoning     *bool
+	SupportsXHighReasoning   *bool
+	SupportsMaxReasoning     *bool
 }
 
 // PricingRemoteClient 远程价格数据获取接口
@@ -742,6 +760,7 @@ func (s *PricingService) parsePricingData(body []byte) (map[string]*LiteLLMModel
 			SupportsPromptCaching: entry.SupportsPromptCaching,
 			SupportsServiceTier:   entry.SupportsServiceTier,
 			TokenPricingAbsent:    entry.InputCostPerToken == nil && entry.OutputCostPerToken == nil,
+			metadata:              parseLiteLLMModelMetadata(rawEntry, entry.Mode),
 		}
 
 		if entry.InputCostPerToken != nil {
@@ -1281,6 +1300,138 @@ func (s *PricingService) validatePricingURL(raw string) (string, error) {
 		return "", fmt.Errorf("invalid pricing url: %w", err)
 	}
 	return normalized, nil
+}
+
+// parseLiteLLMModelMetadata 容错提取只读展示元数据：单个字段类型异常仅忽略该字段，
+// 不影响其余展示字段或有效计价条目。
+func parseLiteLLMModelMetadata(raw json.RawMessage, mode string) *LiteLLMModelMetadata {
+	normalizedMode := strings.ToLower(strings.TrimSpace(mode))
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		if normalizedMode == "" {
+			return nil
+		}
+		return &LiteLLMModelMetadata{Mode: normalizedMode}
+	}
+
+	var ctxWindow int64
+	if v := decodeOptionalPositiveInt64(fields["context_window"]); v > 0 {
+		ctxWindow = v
+	} else if v := decodeOptionalPositiveInt64(fields["max_input_tokens"]); v > 0 {
+		ctxWindow = v
+	}
+	var maxOut int64
+	if v := decodeOptionalPositiveInt64(fields["max_output_tokens"]); v > 0 {
+		maxOut = v
+	} else if v := decodeOptionalPositiveInt64(fields["max_tokens"]); v > 0 {
+		maxOut = v
+	}
+
+	supportsVision := decodeOptionalBool(fields["supports_vision"])
+	modalities := decodeOptionalStringSlice(fields["supported_modalities"])
+	supportsReasoning := decodeOptionalBool(fields["supports_reasoning"])
+	supportsNone := decodeOptionalBool(fields["supports_none_reasoning_effort"])
+	supportsMinimal := decodeOptionalBool(fields["supports_minimal_reasoning_effort"])
+	supportsLow := decodeOptionalBool(fields["supports_low_reasoning_effort"])
+	supportsXHigh := decodeOptionalBool(fields["supports_xhigh_reasoning_effort"])
+	supportsMax := decodeOptionalBool(fields["supports_max_reasoning_effort"])
+
+	if ctxWindow == 0 && maxOut == 0 && supportsVision == nil && len(modalities) == 0 &&
+		supportsReasoning == nil && supportsNone == nil &&
+		supportsMinimal == nil && supportsLow == nil &&
+		supportsXHigh == nil && supportsMax == nil &&
+		normalizedMode == "" {
+		return nil
+	}
+	return &LiteLLMModelMetadata{
+		Mode:                     normalizedMode,
+		ContextWindow:            ctxWindow,
+		MaxOutputTokens:          maxOut,
+		SupportsVision:           supportsVision,
+		SupportedModalities:      modalities,
+		SupportsReasoning:        supportsReasoning,
+		SupportsNoneReasoning:    supportsNone,
+		SupportsMinimalReasoning: supportsMinimal,
+		SupportsLowReasoning:     supportsLow,
+		SupportsXHighReasoning:   supportsXHigh,
+		SupportsMaxReasoning:     supportsMax,
+	}
+}
+
+func decodeOptionalPositiveInt64(raw json.RawMessage) int64 {
+	if len(raw) == 0 {
+		return 0
+	}
+	var v int64
+	if err := json.Unmarshal(raw, &v); err != nil || v <= 0 {
+		return 0
+	}
+	return v
+}
+
+func decodeOptionalBool(raw json.RawMessage) *bool {
+	if len(raw) == 0 {
+		return nil
+	}
+	var v *bool
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil
+	}
+	return v
+}
+
+func decodeOptionalStringSlice(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil || len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, elem := range items {
+		var s string
+		if err := json.Unmarshal(elem, &s); err == nil {
+			out = append(out, s)
+		}
+	}
+	return normalizeCatalogModalities(out)
+}
+
+func cloneLiteLLMModelMetadata(m *LiteLLMModelMetadata) *LiteLLMModelMetadata {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	cp.SupportsVision = cloneBoolPtr(m.SupportsVision)
+	cp.SupportedModalities = append([]string(nil), m.SupportedModalities...)
+	cp.SupportsReasoning = cloneBoolPtr(m.SupportsReasoning)
+	cp.SupportsNoneReasoning = cloneBoolPtr(m.SupportsNoneReasoning)
+	cp.SupportsMinimalReasoning = cloneBoolPtr(m.SupportsMinimalReasoning)
+	cp.SupportsLowReasoning = cloneBoolPtr(m.SupportsLowReasoning)
+	cp.SupportsXHighReasoning = cloneBoolPtr(m.SupportsXHighReasoning)
+	cp.SupportsMaxReasoning = cloneBoolPtr(m.SupportsMaxReasoning)
+	return &cp
+}
+
+// GetModelMetadata 按确定性模型识别返回目录中的只读能力元数据（不触发模糊系列兜底）。
+func (s *PricingService) GetModelMetadata(modelName string) *LiteLLMModelMetadata {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	modelLower := strings.ToLower(strings.TrimSpace(modelName))
+	if modelLower == "" {
+		return nil
+	}
+	lookupCandidates := s.buildModelLookupCandidates(modelLower)
+	pricing := s.lookupIdentifiedModelPricingLocked(lookupCandidates)
+	if pricing == nil || pricing.metadata == nil {
+		return nil
+	}
+	return cloneLiteLLMModelMetadata(pricing.metadata)
 }
 
 // GetModelPricing 获取模型价格（带模糊匹配）

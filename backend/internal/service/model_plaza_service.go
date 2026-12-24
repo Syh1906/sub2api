@@ -78,6 +78,8 @@ type PlazaGroup struct {
 type ModelPlazaService struct {
 	channelRepo         ChannelRepository
 	groupRepo           GroupRepository
+	accountRepo         AccountRepository
+	compositeRouteRepo  CompositeModelRouteRepository
 	pricingService      *PricingService
 	billingService      *BillingService
 	resolver            *ModelPricingResolver
@@ -96,17 +98,33 @@ func (s *ModelPlazaService) SetFollowClientCatalogProvider(provider FollowClient
 func NewModelPlazaService(
 	channelRepo ChannelRepository,
 	groupRepo GroupRepository,
+	accountRepo AccountRepository,
+	compositeRouteRepo CompositeModelRouteRepository,
 	pricingService *PricingService,
 	billingService *BillingService,
 	resolver *ModelPricingResolver,
 ) *ModelPlazaService {
 	return &ModelPlazaService{
-		channelRepo:    channelRepo,
-		groupRepo:      groupRepo,
-		pricingService: pricingService,
-		billingService: billingService,
-		resolver:       resolver,
+		channelRepo:        channelRepo,
+		groupRepo:          groupRepo,
+		accountRepo:        accountRepo,
+		compositeRouteRepo: compositeRouteRepo,
+		pricingService:     pricingService,
+		billingService:     billingService,
+		resolver:           resolver,
 	}
+}
+
+// sortedChannels 读取全部渠道并按名称（忽略大小写）稳定排序，确保同名模型去重结果确定。
+func (s *ModelPlazaService) sortedChannels(ctx context.Context) ([]Channel, error) {
+	channels, err := s.channelRepo.ListAll(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list channels: %w", err)
+	}
+	sort.SliceStable(channels, func(i, j int) bool {
+		return strings.ToLower(channels[i].Name) < strings.ToLower(channels[j].Name)
+	})
+	return channels, nil
 }
 
 // ListGroups 返回模型广场数据：每个活跃分组附带其可用模型与定价。
@@ -127,18 +145,14 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 }
 
 func (s *ModelPlazaService) listGroupsAt(ctx context.Context, now time.Time) ([]PlazaGroup, error) {
-	channels, err := s.channelRepo.ListAll(ctx)
+	channels, err := s.sortedChannels(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list channels: %w", err)
+		return nil, err
 	}
 	groups, err := s.groupRepo.ListActive(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list active groups: %w", err)
 	}
-
-	sort.SliceStable(channels, func(i, j int) bool {
-		return strings.ToLower(channels[i].Name) < strings.ToLower(channels[j].Name)
-	})
 
 	byGroup := make(map[int64]*PlazaGroup, len(groups))
 	groupEnt := make(map[int64]*Group, len(groups))

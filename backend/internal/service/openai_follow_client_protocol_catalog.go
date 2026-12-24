@@ -29,16 +29,42 @@ type UpstreamDeliverablePricing struct {
 	Currency   string   `json:"currency,omitempty"`
 }
 
+// UpstreamDeliverableCapabilities 表示上游目录返回的能力摘要（只读展示元数据）。
+type UpstreamDeliverableCapabilities struct {
+	Vision    *bool `json:"vision,omitempty"`
+	Reasoning *bool `json:"reasoning,omitempty"`
+}
+
+// UpstreamDeliverableModalities 表示上游目录返回的输入模态（只读展示元数据）。
+type UpstreamDeliverableModalities struct {
+	Input []string `json:"input,omitempty"`
+}
+
 // UpstreamDeliverableModel 描述上游按内部 Key 输出的单条可交付模型卡片快照。
 type UpstreamDeliverableModel struct {
-	ID                   string                      `json:"id"`
-	OwnedBy              string                      `json:"owned_by,omitempty"`
-	SupportedProtocols   []string                    `json:"supported_protocols,omitempty"`
-	SupportedEndpoints   []string                    `json:"supported_endpoints,omitempty"`
-	ConditionalProtocols []string                    `json:"conditional_protocols,omitempty"`
-	Pricing              *UpstreamDeliverablePricing `json:"pricing,omitempty"`
-	direct               bool
-	useReferencePrice    bool
+	ID                       string                           `json:"id"`
+	OwnedBy                  string                           `json:"owned_by,omitempty"`
+	SupportedProtocols       []string                         `json:"supported_protocols,omitempty"`
+	SupportedEndpoints       []string                         `json:"supported_endpoints,omitempty"`
+	ConditionalProtocols     []string                         `json:"conditional_protocols,omitempty"`
+	Pricing                  *UpstreamDeliverablePricing      `json:"pricing,omitempty"`
+	ContextLength            int64                            `json:"context_length,omitempty"`
+	MaxOutputTokens          int64                            `json:"max_output_tokens,omitempty"`
+	InputModalities          []string                         `json:"input_modalities,omitempty"`
+	Reasoning                *bool                            `json:"reasoning,omitempty"`
+	SupportedReasoningLevels []string                         `json:"supported_reasoning_levels,omitempty"`
+	Capabilities             *UpstreamDeliverableCapabilities `json:"capabilities,omitempty"`
+	Modalities               *UpstreamDeliverableModalities   `json:"modalities,omitempty"`
+	direct                   bool
+	useReferencePrice        bool
+	visionConflict           bool
+	reasoningConflict        bool
+	reasoningLevelsConflict  bool
+	inputModalitiesConflict  bool
+	modalitiesInputConflict  bool
+	visionResolved           *bool
+	reasoningResolved        *bool
+	levelsResolved           []string
 }
 
 // GroupDeliverableCatalogSnapshot 保存单个商业分组最近一次有效的可交付目录快照。
@@ -79,7 +105,9 @@ func (c *FollowClientCatalogSync) now() time.Time {
 	return time.Now()
 }
 
-// FetchUpstreamDeliverableCatalog 请求上游 GET {baseURL}/v1/models?include_protocols=1 并解析可交付模型列表。
+const upstreamDeliverableCatalogQuery = "/models?include_protocols=1&include=context_length,max_output_tokens,input_modalities,reasoning,supported_reasoning_levels,capabilities,modalities"
+
+// FetchUpstreamDeliverableCatalog 请求上游目录接口并解析可交付模型列表与能力元数据。
 func (c *FollowClientCatalogSync) FetchUpstreamDeliverableCatalog(
 	ctx context.Context,
 	baseURL, apiKey string,
@@ -103,7 +131,7 @@ func (c *FollowClientCatalogSync) fetchUpstreamDeliverableCatalogWithClient(
 	if !strings.HasSuffix(trimmedBase, "/v1") {
 		trimmedBase += "/v1"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, trimmedBase+"/models?include_protocols=1", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, trimmedBase+upstreamDeliverableCatalogQuery, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -123,13 +151,17 @@ func (c *FollowClientCatalogSync) fetchUpstreamDeliverableCatalogWithClient(
 		return nil, fmt.Errorf("upstream catalog status %d", resp.StatusCode)
 	}
 	var payload struct {
-		Data []UpstreamDeliverableModel `json:"data"`
+		Data []json.RawMessage `json:"data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&payload); err != nil {
 		return nil, fmt.Errorf("decode upstream catalog: %w", err)
 	}
 	models := make([]UpstreamDeliverableModel, 0, len(payload.Data))
-	for _, item := range payload.Data {
+	for _, rawItem := range payload.Data {
+		item, err := decodeUpstreamDeliverableModel(rawItem)
+		if err != nil {
+			return nil, fmt.Errorf("decode upstream catalog: %w", err)
+		}
 		item.ID = strings.TrimSpace(item.ID)
 		if item.ID == "" {
 			continue
@@ -234,11 +266,323 @@ func (snap *GroupDeliverableCatalogSnapshot) addAccount(id int64, source *accoun
 			if !sameCatalogPricing(prev.Pricing, m.Pricing) {
 				prev.Pricing = nil
 			}
+			mergeDeliverableCapabilities(prev, m)
 			continue
 		}
+		first := cloneDeliverable(m)
+		initDeliverableResolvedState(&first)
 		snap.byModel[m.ID] = len(snap.Models)
-		m.SupportedProtocols = slices.Clone(m.SupportedProtocols)
-		snap.Models = append(snap.Models, m)
+		snap.Models = append(snap.Models, first)
+	}
+}
+
+// decodeUpstreamDeliverableModel 解码单条上游模型卡片：核心协议/定价字段反序列化失败时
+// 返回错误以保留上次有效快照；仅可选展示能力字段逐项宽容忽略异常值。
+func decodeUpstreamDeliverableModel(raw json.RawMessage) (UpstreamDeliverableModel, error) {
+	var core struct {
+		ID                   string                      `json:"id"`
+		OwnedBy              string                      `json:"owned_by,omitempty"`
+		SupportedProtocols   []string                    `json:"supported_protocols,omitempty"`
+		SupportedEndpoints   []string                    `json:"supported_endpoints,omitempty"`
+		ConditionalProtocols []string                    `json:"conditional_protocols,omitempty"`
+		Pricing              *UpstreamDeliverablePricing `json:"pricing,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &core); err != nil {
+		return UpstreamDeliverableModel{}, err
+	}
+	item := UpstreamDeliverableModel{
+		ID:                   core.ID,
+		OwnedBy:              core.OwnedBy,
+		SupportedProtocols:   core.SupportedProtocols,
+		SupportedEndpoints:   core.SupportedEndpoints,
+		ConditionalProtocols: core.ConditionalProtocols,
+		Pricing:              core.Pricing,
+	}
+
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return item, nil
+	}
+	item.ContextLength = decodeOptionalPositiveInt64(fields["context_length"])
+	item.MaxOutputTokens = decodeOptionalPositiveInt64(fields["max_output_tokens"])
+	item.InputModalities = decodeOptionalStringSlice(fields["input_modalities"])
+	item.Reasoning = decodeOptionalBool(fields["reasoning"])
+	item.SupportedReasoningLevels = decodeOptionalReasoningLevels(fields["supported_reasoning_levels"])
+
+	if rawCap := fields["capabilities"]; len(rawCap) > 0 {
+		var capFields map[string]json.RawMessage
+		if err := json.Unmarshal(rawCap, &capFields); err == nil {
+			vision := decodeOptionalBool(capFields["vision"])
+			reasoning := decodeOptionalBool(capFields["reasoning"])
+			if vision != nil || reasoning != nil {
+				item.Capabilities = &UpstreamDeliverableCapabilities{
+					Vision:    vision,
+					Reasoning: reasoning,
+				}
+			}
+		}
+	}
+	if rawMod := fields["modalities"]; len(rawMod) > 0 {
+		var modFields map[string]json.RawMessage
+		if err := json.Unmarshal(rawMod, &modFields); err == nil {
+			if input := decodeOptionalStringSlice(modFields["input"]); len(input) > 0 {
+				item.Modalities = &UpstreamDeliverableModalities{Input: input}
+			}
+		}
+	}
+	return item, nil
+}
+
+func decodeOptionalReasoningLevels(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil || len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, elem := range items {
+		var s string
+		if err := json.Unmarshal(elem, &s); err == nil {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				out = append(out, trimmed)
+			}
+			continue
+		}
+		var obj struct {
+			Effort string `json:"effort"`
+		}
+		if err := json.Unmarshal(elem, &obj); err == nil {
+			if trimmed := strings.TrimSpace(obj.Effort); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+	}
+	return normalizeReasoningLevels(out)
+}
+
+func normalizeCatalogModalities(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		val := strings.ToLower(strings.TrimSpace(entry))
+		if val == "" {
+			continue
+		}
+		if _, ok := seen[val]; ok {
+			continue
+		}
+		seen[val] = struct{}{}
+		out = append(out, val)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func effectiveDeliverableVision(m UpstreamDeliverableModel) *bool {
+	if v := visionSupportFromModalities(m.InputModalities); v != nil {
+		return v
+	}
+	if m.Modalities != nil {
+		if v := visionSupportFromModalities(m.Modalities.Input); v != nil {
+			return v
+		}
+	}
+	if m.Capabilities != nil && m.Capabilities.Vision != nil {
+		return cloneBoolPtr(m.Capabilities.Vision)
+	}
+	return nil
+}
+
+// effectiveDeliverableReasoning 解析单账号的有效推理支持状态。
+// 旧版上游卡片在顶层 reasoning 缺失时固定输出 capabilities.reasoning=false 表示未知，
+// 因此 capabilities.reasoning 仅在为 true 时采纳，false 保留未知三态。
+func effectiveDeliverableReasoning(m UpstreamDeliverableModel) *bool {
+	if m.Reasoning != nil {
+		return cloneBoolPtr(m.Reasoning)
+	}
+	if len(m.SupportedReasoningLevels) > 0 {
+		t := true
+		return &t
+	}
+	if m.Capabilities != nil && m.Capabilities.Reasoning != nil && *m.Capabilities.Reasoning {
+		t := true
+		return &t
+	}
+	return nil
+}
+
+func initDeliverableResolvedState(m *UpstreamDeliverableModel) {
+	if m == nil {
+		return
+	}
+	m.visionResolved = effectiveDeliverableVision(*m)
+	m.reasoningResolved = effectiveDeliverableReasoning(*m)
+	if m.reasoningResolved != nil && !*m.reasoningResolved {
+		m.levelsResolved = nil
+		m.SupportedReasoningLevels = nil
+		return
+	}
+	levels := normalizeReasoningLevels(m.SupportedReasoningLevels)
+	if len(levels) > 0 {
+		m.levelsResolved = levels
+		m.SupportedReasoningLevels = slices.Clone(levels)
+	} else {
+		m.levelsResolved = nil
+	}
+}
+
+// mergeDeliverableCapabilities 合并多账号动态目录能力；冲突与最终有效值以 *Resolved/*Conflict 字段为准。
+func mergeDeliverableCapabilities(prev *UpstreamDeliverableModel, next UpstreamDeliverableModel) {
+	if prev == nil {
+		return
+	}
+	if next.ContextLength > 0 && (prev.ContextLength <= 0 || next.ContextLength < prev.ContextLength) {
+		prev.ContextLength = next.ContextLength
+	}
+	if next.MaxOutputTokens > 0 && (prev.MaxOutputTokens <= 0 || next.MaxOutputTokens < prev.MaxOutputTokens) {
+		prev.MaxOutputTokens = next.MaxOutputTokens
+	}
+
+	// 单账号先归约有效能力，再跨账号做顺序无关的冲突归约。
+	if nextVision := effectiveDeliverableVision(next); nextVision != nil && !prev.visionConflict {
+		if prev.visionResolved == nil {
+			prev.visionResolved = cloneBoolPtr(nextVision)
+		} else if *prev.visionResolved != *nextVision {
+			prev.visionConflict = true
+			prev.visionResolved = nil
+		}
+	}
+
+	nextReasoning := effectiveDeliverableReasoning(next)
+	if nextReasoning != nil && !prev.reasoningConflict {
+		if prev.reasoningResolved == nil {
+			prev.reasoningResolved = cloneBoolPtr(nextReasoning)
+		} else if *prev.reasoningResolved != *nextReasoning {
+			prev.reasoningConflict = true
+			prev.reasoningResolved = nil
+			prev.reasoningLevelsConflict = true
+			prev.levelsResolved = nil
+		}
+	}
+
+	nextLevels := normalizeReasoningLevels(next.SupportedReasoningLevels)
+	if prev.reasoningConflict {
+		prev.levelsResolved = nil
+		prev.reasoningLevelsConflict = true
+		prev.SupportedReasoningLevels = nil
+	} else if prev.reasoningResolved != nil && !*prev.reasoningResolved {
+		prev.levelsResolved = nil
+		prev.SupportedReasoningLevels = nil
+	} else if len(nextLevels) > 0 && !prev.reasoningLevelsConflict {
+		if len(prev.levelsResolved) == 0 {
+			prev.levelsResolved = slices.Clone(nextLevels)
+		} else {
+			inter := intersectOrderedStrings(prev.levelsResolved, nextLevels)
+			if len(inter) == 0 {
+				prev.levelsResolved = nil
+				prev.reasoningLevelsConflict = true
+			} else {
+				prev.levelsResolved = inter
+			}
+		}
+		prev.SupportedReasoningLevels = slices.Clone(prev.levelsResolved)
+	}
+
+	if len(next.InputModalities) > 0 && !prev.inputModalitiesConflict {
+		if len(prev.InputModalities) == 0 {
+			prev.InputModalities = slices.Clone(next.InputModalities)
+		} else {
+			inter := intersectOrderedStrings(prev.InputModalities, next.InputModalities)
+			if len(inter) == 0 {
+				prev.InputModalities = nil
+				prev.inputModalitiesConflict = true
+			} else {
+				prev.InputModalities = inter
+			}
+		}
+	}
+	if next.Reasoning != nil {
+		if prev.Reasoning == nil {
+			prev.Reasoning = cloneBoolPtr(next.Reasoning)
+		} else {
+			v := *prev.Reasoning && *next.Reasoning
+			prev.Reasoning = &v
+		}
+	}
+	if next.Capabilities != nil {
+		if prev.Capabilities == nil {
+			prev.Capabilities = cloneDeliverableCapabilities(next.Capabilities)
+		} else {
+			prev.Capabilities.Vision = mergeBoolAnd(prev.Capabilities.Vision, next.Capabilities.Vision)
+			prev.Capabilities.Reasoning = mergeBoolAnd(prev.Capabilities.Reasoning, next.Capabilities.Reasoning)
+		}
+	}
+	if next.Modalities != nil && len(next.Modalities.Input) > 0 {
+		if prev.Modalities == nil {
+			prev.Modalities = cloneDeliverableModalities(next.Modalities)
+		} else if !prev.modalitiesInputConflict {
+			if len(prev.Modalities.Input) == 0 {
+				prev.Modalities.Input = slices.Clone(next.Modalities.Input)
+			} else {
+				inter := intersectOrderedStrings(prev.Modalities.Input, next.Modalities.Input)
+				if len(inter) == 0 {
+					prev.Modalities.Input = nil
+					prev.modalitiesInputConflict = true
+				} else {
+					prev.Modalities.Input = inter
+				}
+			}
+		}
+	}
+}
+
+func mergeBoolAnd(a, b *bool) *bool {
+	if a == nil && b == nil {
+		return nil
+	}
+	if a == nil {
+		v := *b
+		return &v
+	}
+	if b == nil {
+		v := *a
+		return &v
+	}
+	v := *a && *b
+	return &v
+}
+
+func cloneBoolPtr(v *bool) *bool {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
+}
+
+func cloneDeliverableCapabilities(c *UpstreamDeliverableCapabilities) *UpstreamDeliverableCapabilities {
+	if c == nil {
+		return nil
+	}
+	return &UpstreamDeliverableCapabilities{
+		Vision:    cloneBoolPtr(c.Vision),
+		Reasoning: cloneBoolPtr(c.Reasoning),
+	}
+}
+
+func cloneDeliverableModalities(m *UpstreamDeliverableModalities) *UpstreamDeliverableModalities {
+	if m == nil {
+		return nil
+	}
+	return &UpstreamDeliverableModalities{
+		Input: slices.Clone(m.Input),
 	}
 }
 
@@ -395,6 +739,14 @@ func cloneDeliverable(m UpstreamDeliverableModel) UpstreamDeliverableModel {
 	m.SupportedProtocols = slices.Clone(m.SupportedProtocols)
 	m.SupportedEndpoints = slices.Clone(m.SupportedEndpoints)
 	m.ConditionalProtocols = slices.Clone(m.ConditionalProtocols)
+	m.InputModalities = slices.Clone(m.InputModalities)
+	m.Reasoning = cloneBoolPtr(m.Reasoning)
+	m.SupportedReasoningLevels = slices.Clone(m.SupportedReasoningLevels)
+	m.Capabilities = cloneDeliverableCapabilities(m.Capabilities)
+	m.Modalities = cloneDeliverableModalities(m.Modalities)
+	m.visionResolved = cloneBoolPtr(m.visionResolved)
+	m.reasoningResolved = cloneBoolPtr(m.reasoningResolved)
+	m.levelsResolved = slices.Clone(m.levelsResolved)
 	if m.Pricing != nil {
 		p := *m.Pricing
 		if p.Input != nil {
