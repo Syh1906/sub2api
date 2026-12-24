@@ -747,11 +747,11 @@ func mergeGroupModelTargets(dst *GroupModelCatalogModel, items []GroupModelCatal
 	if outKnown && minOut > 0 {
 		dst.MaxOutputTokens = &minOut
 	}
-	if !(hasVisionTrue && hasVisionFalse) && !hasVisionNil {
+	if (!hasVisionTrue || !hasVisionFalse) && !hasVisionNil {
 		v := hasVisionTrue
 		dst.SupportsVision = &v
 	}
-	if !(hasReasonTrue && hasReasonFalse) && !hasReasonNil {
+	if (!hasReasonTrue || !hasReasonFalse) && !hasReasonNil {
 		v := hasReasonTrue
 		dst.ReasoningSupported = &v
 		if v && !levelsConflict && !levelsMissing && len(sharedLevels) > 0 {
