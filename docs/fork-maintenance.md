@@ -17,14 +17,14 @@
 
 本次只完成源码与Git历史同步，未构建、发布或部署，也未执行数据库迁移。同步内容含上游新增迁移源码，运行环境升级前仍需按实际版本验证迁移、接口和数据保留，不能把同步成功等同于业务验收。
 
-## 网关请求字段一致性（未发布）
+## 网关请求字段一致性（v0.2.22-fork.23）
 
-在 `v0.2.22-fork.22` 之后单独回移[上游 v0.2.24 的请求字段修复](https://github.com/Wei-Shaw/sub2api/commit/5c2982a81b46e2142d0143d2f83c1ce9c4da1d24)，不改变整体上游同步基线。无需数据库迁移。
+[修复提交 `a944a3d10`](https://github.com/Syh1906/sub2api/commit/a944a3d10010a9e40995b9010ae33242efc499f1) 已随 [v0.2.22-fork.23](https://github.com/Syh1906/sub2api/releases/tag/v0.2.22-fork.23) 发布。仅回移[上游 v0.2.24 的请求字段修复](https://github.com/Wei-Shaw/sub2api/commit/5c2982a81b46e2142d0143d2f83c1ce9c4da1d24)，不改变整体上游同步基线。从 `v0.2.22-fork.22` 升级无需数据库迁移。
 
 - [网关入口](../backend/internal/server/routes/gateway.go)在分组白名单检查之后、路由改写之前[拒绝重复字段](../backend/internal/server/middleware/request_field_conflict.go)。字段冲突返回 HTTP 400，白名单原有拒绝结果不变。文本入口在首次读取和解压时都执行大小限制，超限返回 413。
-- [JSON 同一对象中的字段名](../backend/internal/pkg/requestmodel/conflict.go)只能出现一次，包括值为数组或对象的字段。即使两次取值相同，路由改写也可能只改动其中一个。工具参数、System One 状态和问题编号等自定义键区分大小写。multipart 表单的标量字段只传一次，数组项和多图输入仍可重复。保留本分支的[内容审核默认型号](../backend/internal/pkg/requestmodel/requestmodel.go)、原生协议入口和融合 Key 的来源限制。
+- [JSON 同一对象中的字段名](../backend/internal/pkg/requestmodel/conflict.go)只能出现一次，包括值为数组或对象的字段。协议字段判重不区分大小写，例如 `model` 与 `Model` 视为重复。工具参数、System One 状态和问题编号等自定义键区分大小写。即使两次取值相同，路由改写也可能只改动其中一个。multipart 表单的标量字段只传一次，数组项和多图输入仍可重复。保留本分支的[内容审核默认型号](../backend/internal/pkg/requestmodel/requestmodel.go)、原生协议入口和融合 Key 的来源限制。
 - Responses WebSocket [首帧](../backend/internal/handler/openai_gateway_handler.go)先检查白名单；[后续轮次](../backend/internal/service/openai_ws_forwarder_ingress.go)和[透传事件](../backend/internal/service/openai_ws_v2_passthrough_adapter.go)先检查字段冲突。冲突时以 `1008` 关闭连接，按入口拒绝记录，不计为上游账号失败。被拒绝的轮次不转发、不扣费，已成功的轮次照常结算。
-- 本地定向回归覆盖 HTTP、表单、WebSocket、分组权限及价格。模拟上游和隔离账务观测通过，正常文字调用各结算一次，融合 Key 用量归属实际来源。未验证正式镜像、PostgreSQL 实际结算或真实供应商调用。
+- 定向回归覆盖 HTTP、表单、WebSocket、分组权限及价格，[标签 CI](https://github.com/Syh1906/sub2api/actions/runs/52126063596) 通过。[正式发布](https://github.com/Syh1906/sub2api/actions/runs/52126063637)的 Linux amd64 镜像在 PostgreSQL 16 和 Redis 隔离环境中通过非流式 Responses 验证：普通 Key 和融合 Key 向模拟上游发出的正常请求各结算一次，融合 Key 用量归属实际来源。另用[账务集成测试](../backend/internal/repository/usage_billing_repo_integration_test.go)验证重复结算和归档去重。未调用真实供应商。
 - 同步上游时对照[路由回归](../backend/internal/server/routes/gateway_request_field_conflict_test.go)、[表单与协议错误回归](../backend/internal/server/middleware/request_field_conflict_test.go)及[多轮回归](../backend/internal/handler/openai_gateway_ws_model_conflict_test.go)。确认上游已经覆盖相同行为后再移除对应的回移差异，保留本分支原生入口及别名的用例。
 
 ## 分组模型定价与同一时段的官方参考价
@@ -51,9 +51,9 @@ v0.2.22-fork.18 引入分组定价接口，接口版本为 1。沿用现有分�
 
 谷价字段是本 fork 对上游模型广场接口的扩展。同步上游时，核对官方谷价和当期参考价能否独立返回，确认同步目录的原有报价未被覆盖。
 
-### 分组与模型能力目录（未发布）
+### 分组与模型能力目录（v0.2.22-fork.22）
 
-新增登录态只读接口 `GET /api/v1/groups/models`，按当前用户可见分组返回有效倍率、运营属性及组内模型能力参数（建议上下文、最大输出、支持的思考档位、读图能力），独立于 `model_plaza_enabled` 开关，无需数据库迁移。
+[v0.2.22-fork.22](https://github.com/Syh1906/sub2api/releases/tag/v0.2.22-fork.22) [新增登录态只读接口](https://github.com/Syh1906/sub2api/commit/8b41a6a6f52ff9f218ceffbc66c759dd36563e51) `GET /api/v1/groups/models`，按当前用户可见分组返回有效倍率、运营属性及组内模型能力参数（建议上下文、最大输出、支持的思考档位、读图能力），独立于 `model_plaza_enabled` 开关，无需数据库迁移。
 
 - [用户路由](../backend/internal/server/routes/user.go)与[响应处理](../backend/internal/handler/group_models_handler.go)复用可见分组权限与用户个人倍率（显式零倍率有效），依据 `Accept-Language` 本地化分组名称与说明并输出 `Vary: Accept-Language`，按有效倍率升序排列并保留空模型可见分组。
 - [聚合服务](../backend/internal/service/group_models_service.go)统一执行分组模型白名单过滤，按「随客上游动态目录 → 组内活跃可调度账号元数据全量交集 → [内置价格目录元数据](../backend/internal/service/pricing_service.go)与模型族能力兜底 → 分组推理策略拒绝裁剪」汇聚能力；跨账号明确否定、冲突或部分未知时保持未知并锁定兜底回填，非对话模型与媒体/向量精确路由保持四项能力为空。复合分组逐端点解析目标平台、上游模型与二次渠道映射，策略匹配名与能力查找名分离，并支持通配符渠道映射。
