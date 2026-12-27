@@ -150,6 +150,33 @@ func TestDecompressRequestBodyRejectsOversizeInsteadOfTruncating(t *testing.T) {
 	}
 }
 
+func TestDecodedRequestBodyRouteLimit(t *testing.T) {
+	const limit = 256
+	for _, size := range []int{limit, limit + 1} {
+		body := bytes.Repeat([]byte{'x'}, size)
+		var compressed bytes.Buffer
+		encoder := gzip.NewWriter(&compressed)
+		_, _ = encoder.Write(body)
+		_ = encoder.Close()
+		budget := NewBodyMemoryBudget(4096)
+		ctx, release := WithRequestBodyMemoryBudget(context.Background(), budget)
+		req := newRequestWithBody(t, compressed.Bytes(), "gzip").WithContext(WithDecodedBodyLimit(ctx, limit))
+		got, err := ReadRequestBodyWithPrealloc(req)
+		held := requestBodyBudgetUsed(budget)
+		release()
+		if size == limit {
+			if err != nil || !bytes.Equal(got, body) {
+				t.Fatalf("exact limit: got %d bytes, err=%v", len(got), err)
+			}
+			continue
+		}
+		var tooLarge *http.MaxBytesError
+		if !errors.As(err, &tooLarge) || tooLarge.Limit != limit || got != nil || held != 0 {
+			t.Fatalf("over limit: got %d bytes, held=%d, err=%v", len(got), held, err)
+		}
+	}
+}
+
 func TestDecodedRequestBodySharesMemoryBudget(t *testing.T) {
 	var compressed bytes.Buffer
 	encoder := gzip.NewWriter(&compressed)

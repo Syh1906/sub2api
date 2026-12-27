@@ -77,6 +77,9 @@ func TestDescribeRequestBodyReadFailure(t *testing.T) {
 	if got := DescribeRequestBodyReadFailure(nil, &http.MaxBytesError{Limit: 64}); got.MaxBytesLimit != 64 {
 		t.Fatalf("max bytes limit not reported: %d", got.MaxBytesLimit)
 	}
+	if got := DescribeRequestBodyReadFailure(nil, &http.MaxBytesError{Limit: 1536 << 10}); got.Message != "Request body too large, limit is 1572864B" {
+		t.Fatalf("partial MB limit rounded down: %q", got.Message)
+	}
 	if got := DescribeRequestBodyReadFailure(nil, errors.New("boom")); got.Message != "Failed to read request body" {
 		t.Fatalf("generic failures must keep the stable message, got %q", got.Message)
 	}

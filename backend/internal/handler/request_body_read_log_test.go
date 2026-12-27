@@ -16,6 +16,7 @@ import (
 	"testing"
 	"testing/iotest"
 
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -47,7 +48,7 @@ func TestRequestBodyReadFailureKeepsBodyLimitMessageWithoutLogging(t *testing.T)
 	log, logs := newObservedLogger(t)
 	status, message := requestBodyReadFailure(log, nil, &http.MaxBytesError{Limit: 2 << 20})
 	require.Equal(t, http.StatusRequestEntityTooLarge, status)
-	require.Equal(t, buildBodyTooLargeMessage(2<<20), message)
+	require.Equal(t, pkghttputil.BodyTooLargeMessage(2<<20), message)
 	require.Empty(t, logs.All())
 }
 
@@ -121,6 +122,51 @@ func TestGatewayMessagesClassifiesRequestBodyReadFailures(t *testing.T) {
 			require.Equal(t, "invalid_request_error", resp.Error.Type)
 			require.Equal(t, tc.wantMessage, resp.Error.Message)
 		})
+	}
+}
+
+func TestGeminiMiddlewareRequestBodyReadFailuresClassifiedAsClient(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, prefix := range []string{"/v1beta", "/antigravity/v1beta"} {
+		for _, tc := range []struct {
+			err    error
+			status int
+			label  string
+		}{
+			{io.ErrUnexpectedEOF, http.StatusBadRequest, "INVALID_ARGUMENT"},
+			{os.ErrDeadlineExceeded, http.StatusRequestTimeout, "DEADLINE_EXCEEDED"},
+			{&http.MaxBytesError{Limit: 64}, http.StatusRequestEntityTooLarge, "UNKNOWN"},
+		} {
+			t.Run(prefix+"/"+http.StatusText(tc.status), func(t *testing.T) {
+				setupOpsErrorLogTestQueue(t, 1)
+				ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+				router := gin.New()
+				router.Use(OpsErrorLoggerMiddleware(ops), middleware.RejectConflictingRequestFields())
+				router.POST(prefix+"/models/*modelAction", func(c *gin.Context) {
+					t.Fatal("read failure reached the handler")
+				})
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodPost, prefix+"/models/gemini:generateContent", iotest.ErrReader(tc.err))
+				router.ServeHTTP(rec, req)
+
+				require.Equal(t, tc.status, rec.Code)
+				var resp struct {
+					Error map[string]any `json:"error"`
+				}
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+				require.EqualValues(t, tc.status, resp.Error["code"])
+				require.Equal(t, tc.label, resp.Error["status"])
+				require.NotContains(t, resp.Error, "type")
+				require.Equal(t, int64(1), OpsErrorLogQueueLength())
+				entry := (<-opsErrorLogQueue).entry
+				require.Equal(t, tc.status, entry.StatusCode)
+				require.Equal(t, "invalid_request_error", entry.ErrorType)
+				require.Equal(t, "request", entry.ErrorPhase)
+				require.Equal(t, "client", entry.ErrorOwner)
+				require.Equal(t, "client_request", entry.ErrorSource)
+				require.Equal(t, "P3", entry.Severity)
+			})
+		}
 	}
 }
 

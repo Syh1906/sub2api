@@ -3,7 +3,9 @@ package middleware
 import (
 	"context"
 	"net/http"
+	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/googleapi"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -136,6 +138,65 @@ func OpenAIErrorWriter(c *gin.Context, status int, message string) {
 			"code":    "model_not_found",
 		},
 	})
+}
+
+type gatewayProtocol uint8
+
+const (
+	gatewayOpenAI gatewayProtocol = iota
+	gatewayGoogle
+	gatewayMessages
+	gatewaySystemOne
+	gatewayResponses
+	gatewayAsyncImage
+)
+
+func gatewayProtocolForPath(path string) gatewayProtocol {
+	switch {
+	case strings.HasPrefix(path, "/v1beta") || strings.HasPrefix(path, "/antigravity/v1beta"):
+		return gatewayGoogle
+	case strings.Contains(path, "/messages"):
+		return gatewayMessages
+	case path == "/v1/systemone":
+		return gatewaySystemOne
+	case strings.HasSuffix(strings.TrimSuffix(path, "/*subpath"), "/responses"):
+		return gatewayResponses
+	case strings.HasSuffix(path, "/images/generations/async"), strings.HasSuffix(path, "/images/edits/async"):
+		return gatewayAsyncImage
+	default:
+		return gatewayOpenAI
+	}
+}
+
+// 预读失败和字段冲突都发生在路由分发前，错误体需与对应 handler 一致。
+// 白名单与过载使用各自的错误类型，不走这里。
+func writeGatewayInvalidRequest(c *gin.Context, status int, message string) {
+	const invalidRequest = "invalid_request_error"
+	path := c.FullPath()
+	if path == "" {
+		path = c.Request.URL.Path
+	}
+	switch gatewayProtocolForPath(path) {
+	case gatewayGoogle:
+		// Google 错误体没有 type，运维日志依赖额外的请求错误标记。
+		service.SetOpsLocalErrorType(c, invalidRequest, "")
+		GoogleErrorWriter(c, status, message)
+		return
+	case gatewayMessages, gatewaySystemOne:
+		c.JSON(status, gin.H{"type": "error", "error": gin.H{"type": invalidRequest, "message": message}})
+		return
+	case gatewayResponses:
+		if key, ok := GetAPIKeyFromContext(c); ok && (key.Group == nil || !domain.UsesOpenAIGateway(key.Group.Platform)) {
+			service.SetOpsLocalErrorType(c, invalidRequest, "")
+			c.JSON(status, gin.H{"error": gin.H{"code": invalidRequest, "message": message}})
+			return
+		}
+	case gatewayAsyncImage:
+		c.Header("Cache-Control", "no-store")
+		c.JSON(status, gin.H{"error": gin.H{"type": invalidRequest, "code": invalidRequest, "message": message}})
+		return
+	}
+	c.JSON(status, gin.H{"error": gin.H{"type": invalidRequest, "message": message}})
 }
 
 // RequireGroupAssignment 检查 API Key 是否已分配到分组，

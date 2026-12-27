@@ -17,6 +17,16 @@
 
 本次只完成源码与Git历史同步，未构建、发布或部署，也未执行数据库迁移。同步内容含上游新增迁移源码，运行环境升级前仍需按实际版本验证迁移、接口和数据保留，不能把同步成功等同于业务验收。
 
+## 网关请求字段一致性（未发布）
+
+在 `v0.2.22-fork.22` 之后单独回移[上游 v0.2.24 的请求字段修复](https://github.com/Wei-Shaw/sub2api/commit/5c2982a81b46e2142d0143d2f83c1ce9c4da1d24)，不改变整体上游同步基线。无需数据库迁移。
+
+- [网关入口](../backend/internal/server/routes/gateway.go)在分组白名单检查之后、路由改写之前[拒绝重复字段](../backend/internal/server/middleware/request_field_conflict.go)。字段冲突返回 HTTP 400，白名单原有拒绝结果不变。文本入口在首次读取和解压时都执行大小限制，超限返回 413。
+- [JSON 同一对象中的字段名](../backend/internal/pkg/requestmodel/conflict.go)只能出现一次，包括值为数组或对象的字段。即使两次取值相同，路由改写也可能只改动其中一个。工具参数、System One 状态和问题编号等自定义键区分大小写。multipart 表单的标量字段只传一次，数组项和多图输入仍可重复。保留本分支的[内容审核默认型号](../backend/internal/pkg/requestmodel/requestmodel.go)、原生协议入口和融合 Key 的来源限制。
+- Responses WebSocket [首帧](../backend/internal/handler/openai_gateway_handler.go)先检查白名单；[后续轮次](../backend/internal/service/openai_ws_forwarder_ingress.go)和[透传事件](../backend/internal/service/openai_ws_v2_passthrough_adapter.go)先检查字段冲突。冲突时以 `1008` 关闭连接，按入口拒绝记录，不计为上游账号失败。被拒绝的轮次不转发、不扣费，已成功的轮次照常结算。
+- 本地定向回归覆盖 HTTP、表单、WebSocket、分组权限及价格。模拟上游和隔离账务观测通过，正常文字调用各结算一次，融合 Key 用量归属实际来源。未验证正式镜像、PostgreSQL 实际结算或真实供应商调用。
+- 同步上游时对照[路由回归](../backend/internal/server/routes/gateway_request_field_conflict_test.go)、[表单与协议错误回归](../backend/internal/server/middleware/request_field_conflict_test.go)及[多轮回归](../backend/internal/handler/openai_gateway_ws_model_conflict_test.go)。确认上游已经覆盖相同行为后再移除对应的回移差异，保留本分支原生入口及别名的用例。
+
 ## 分组模型定价与同一时段的官方参考价
 
 v0.2.22-fork.18 引入分组定价接口，接口版本为 1。沿用现有分组 `model_pricing` JSON，无需数据库迁移。先升级全部计费和展示实例，旧版无法识别 `group_rule`。

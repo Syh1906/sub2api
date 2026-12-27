@@ -573,6 +573,7 @@ func TestIsDisconnectErrorCoverage_CloseStatusesAndMessageBranches(t *testing.T)
 	require.True(t, isDisconnectError(coderws.CloseError{Code: coderws.StatusNormalClosure}))
 	require.True(t, isDisconnectError(coderws.CloseError{Code: coderws.StatusNoStatusRcvd}))
 	require.True(t, isDisconnectError(coderws.CloseError{Code: coderws.StatusAbnormalClosure}))
+	require.False(t, isDisconnectError(coderws.CloseError{Code: coderws.StatusPolicyViolation, Reason: "unexpected EOF"}))
 	require.True(t, isDisconnectError(errors.New("connection reset by peer")))
 	require.False(t, isDisconnectError(errors.New("   ")))
 }

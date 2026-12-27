@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
@@ -1941,6 +1942,7 @@ type openAIResponsesWSUsageLogCase struct {
 	accountPlatform        string
 	closeReason            string
 	closeStatus            coderws.StatusCode
+	wantIngressReject      middleware.IngressRejectReason
 	firstPayload           string
 	// midPayload 在首个 turn 完成后发送（如 session.update），上游桩会为它
 	// 回一个 response.completed，客户端按普通事件读取。
@@ -1964,6 +1966,8 @@ type openAIResponsesWSUsageLogCase struct {
 	firstFrameCloseExpected bool
 	// secondTurnCloseExpected：第二个 turn 被拒（连接被 1008 关闭）。
 	secondTurnCloseExpected bool
+	// midFrameCloseExpected：midPayload 被拒（连接被 1008 关闭），帧不到达上游。
+	midFrameCloseExpected bool
 }
 
 type openAIResponsesWSUsageLogResult struct {
@@ -2981,8 +2985,9 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	upstreamPayloadCh := make(chan []byte, turnCount)
 	upstreamErrCh := make(chan error, 1)
 	var channelSvc *service.ChannelService
+	httpBridge := tc.accountPlatform == service.PlatformGrok || tc.ingressMode == service.OpenAIWSIngressModeHTTPBridge
 	upstreamServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if tc.accountPlatform == service.PlatformGrok {
+		if httpBridge {
 			payload, err := io.ReadAll(r.Body)
 			if err != nil {
 				upstreamErrCh <- err
@@ -3164,6 +3169,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	if tc.group != nil {
 		apiKey.Group = tc.group
 	}
+	handlerDone := make(chan middleware.IngressRejectReason, 1)
 	router := gin.New()
 	router.Use(func(c *gin.Context) {
 		c.Set(string(middleware.ContextKeyAPIKey), apiKey)
@@ -3172,6 +3178,8 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, apiKey.Group))
 		}
 		c.Next()
+		reason, _ := middleware.GetIngressRejectReason(c)
+		handlerDone <- reason
 	})
 	router.GET("/openai/v1/responses", h.ResponsesWebSocket)
 	handlerServer := httptest.NewServer(router)
@@ -3204,29 +3212,39 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	if tc.closeStatus == 0 {
 		tc.closeStatus = coderws.StatusPolicyViolation
 	}
-	if tc.firstFrameCloseExpected {
+	clientEvents := make([][]byte, 0, turnCount)
+	requireRejected := func() {
+		t.Helper()
 		readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
 		_, _, readErr := clientConn.Read(readCtx)
 		cancelRead()
-		require.Error(t, readErr, "first frame should have been rejected with a close")
 		var closeErr coderws.CloseError
 		require.ErrorAs(t, readErr, &closeErr)
-		status := tc.closeStatus
-		if status == 0 {
-			status = coderws.StatusPolicyViolation
-		}
-		require.Equal(t, status, closeErr.Code)
-		reason := tc.closeReason
-		if reason == "" {
-			reason = "not available for this group"
-		}
-		require.Contains(t, closeErr.Reason, reason)
-		require.Empty(t, upstreamPayloadCh, "rejected first frame must not reach upstream")
+		require.Equal(t, tc.closeStatus, closeErr.Code)
+		require.True(t, utf8.ValidString(closeErr.Reason), "invalid UTF-8 close reason: %q", closeErr.Reason)
+		require.Contains(t, closeErr.Reason, tc.closeReason)
 		_ = clientConn.CloseNow()
+
+		select {
+		case reason := <-handlerDone:
+			if tc.wantIngressReject != "" {
+				require.Equal(t, tc.wantIngressReject, reason)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("websocket handler did not finish after rejection")
+		}
+		require.Len(t, upstreamPayloadCh, len(clientEvents), "rejected frame must not reach upstream")
+		// This fixture has no usage worker pool: after the handler returns, all completed turns are settled.
+		require.Len(t, usageRepo.created, len(clientEvents), "only completed turns should be billed")
+		for _, event := range clientEvents {
+			log := <-usageRepo.created
+			require.Equal(t, gjson.GetBytes(event, "response.id").String(), log.RequestID)
+		}
+	}
+	if tc.firstFrameCloseExpected {
+		requireRejected()
 		return openAIResponsesWSUsageLogResult{}
 	}
-
-	clientEvents := make([][]byte, 0, turnCount)
 	readCompleted := func() {
 		readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
 		_, event, readErr := clientConn.Read(readCtx)
@@ -3241,6 +3259,10 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		err = clientConn.Write(writeCtx, coderws.MessageText, []byte(tc.midPayload))
 		cancelWrite()
 		require.NoError(t, err)
+		if tc.midFrameCloseExpected {
+			requireRejected()
+			return openAIResponsesWSUsageLogResult{}
+		}
 		readCompleted()
 	}
 	if strings.TrimSpace(tc.secondPayload) != "" && (turnCount >= 2) {
@@ -3249,24 +3271,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		cancelWrite()
 		require.NoError(t, err)
 		if tc.secondTurnCloseExpected {
-			readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
-			_, _, readErr := clientConn.Read(readCtx)
-			cancelRead()
-			require.Error(t, readErr, "second turn should have been rejected with a close")
-			var closeErr coderws.CloseError
-			require.ErrorAs(t, readErr, &closeErr)
-			status := tc.closeStatus
-			if status == 0 {
-				status = coderws.StatusPolicyViolation
-			}
-			require.Equal(t, status, closeErr.Code)
-			reason := tc.closeReason
-			if reason == "" {
-				reason = "not available for this group"
-			}
-			require.Contains(t, closeErr.Reason, reason)
-			require.Len(t, upstreamPayloadCh, turnCount-1, "rejected turn must not reach upstream")
-			_ = clientConn.CloseNow()
+			requireRejected()
 			return openAIResponsesWSUsageLogResult{}
 		}
 		readCompleted()
@@ -3294,7 +3299,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		}
 	}
 
-	if tc.accountPlatform == service.PlatformGrok {
+	if httpBridge {
 		upstreamErrCh <- nil
 	}
 	select {

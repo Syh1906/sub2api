@@ -148,14 +148,10 @@ func groupModelAllowlistModelFromParams(c *gin.Context) string {
 // Messages 入口（含根路径别名与 /antigravity/v1）用 Anthropic 格式；
 // 其余（OpenAI 兼容入口）用 OpenAI 格式。
 func groupModelAllowlistErrorWriter(c *gin.Context) GatewayErrorWriter {
-	path := ""
-	if c.Request != nil && c.Request.URL != nil {
-		path = c.Request.URL.Path
-	}
-	switch {
-	case strings.HasPrefix(path, "/v1beta") || strings.HasPrefix(path, "/antigravity/v1beta"):
+	switch gatewayProtocolForPath(c.Request.URL.Path) {
+	case gatewayGoogle:
 		return GoogleErrorWriter
-	case strings.Contains(path, "/messages"):
+	case gatewayMessages:
 		return AnthropicErrorWriter
 	default:
 		return OpenAIErrorWriter

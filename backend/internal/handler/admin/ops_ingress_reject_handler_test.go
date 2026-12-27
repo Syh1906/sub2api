@@ -31,6 +31,16 @@ func TestListIngressRejectsValidatesFilters(t *testing.T) {
 	}
 }
 
+func TestListIngressRejectsAcceptsGatewayRejections(t *testing.T) {
+	for _, reason := range []string{"model_not_allowed", "conflicting_request_fields"} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/ops/ingress-rejections?reason="+reason, nil)
+		newIngressRejectHandlerForTest().ListIngressRejects(c)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+}
+
 func TestGetIngressRejectHealthAvailable(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	context, _ := gin.CreateTestContext(recorder)

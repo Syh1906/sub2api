@@ -497,13 +497,14 @@ func runClientToUpstream(
 	for {
 		msgType, payload, err := readClientFrame(ctx, clientConn)
 		if err != nil {
+			graceful := isDisconnectError(err)
 			emitRelayTrace(onTrace, RelayTraceEvent{
 				Stage:     "read_client_failed",
 				Direction: "client_to_upstream",
 				Error:     err.Error(),
-				Graceful:  isDisconnectError(err),
+				Graceful:  graceful,
 			})
-			exitCh <- relayExitSignal{stage: "read_client", err: err, graceful: isDisconnectError(err)}
+			exitCh <- relayExitSignal{stage: "read_client", err: err, graceful: graceful}
 			return
 		}
 		markActivity()
@@ -1301,6 +1302,13 @@ func isDisconnectError(err error) bool {
 	switch coderws.CloseStatus(err) {
 	case coderws.StatusNormalClosure, coderws.StatusGoingAway, coderws.StatusNoStatusRcvd, coderws.StatusAbnormalClosure:
 		return true
+	case coderws.StatusPolicyViolation:
+		return false
+	}
+	// A gateway policy close may quote a client field name. Its text is not a transport diagnostic.
+	var closeErr interface{ StatusCode() coderws.StatusCode }
+	if errors.As(err, &closeErr) && closeErr.StatusCode() == coderws.StatusPolicyViolation {
+		return false
 	}
 	message := strings.ToLower(strings.TrimSpace(err.Error()))
 	if message == "" {

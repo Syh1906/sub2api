@@ -258,11 +258,52 @@ func TestFromBodyForRouteReturnsFirstCandidate(t *testing.T) {
 
 func TestModerationDefaultModelCandidates(t *testing.T) {
 	for _, path := range []string{"/v1/moderations", "/moderations"} {
+		body := []byte("\xef\xbb\xbf" + `{"model":"text-moderation-latest","input":"hello"}`)
+		if got := FromBodyCandidates(path, "application/json", body); len(got) != 1 || got[0] != "text-moderation-latest" {
+			t.Fatalf("path=%s explicit model with BOM: %v", path, got)
+		}
 		for _, body := range []string{`{"input":"hello"}`, `{"model":null}`, `{"model":""}`, `{"session":{"model":"unrelated"}}`} {
 			models := FromBodyCandidates(path, "application/json", []byte(body))
 			if len(models) != 1 || models[0] != DefaultModerationModel {
 				t.Fatalf("path=%s body=%s candidates=%v", path, body, models)
 			}
 		}
+	}
+}
+
+// 回归：JSON handler 不看 Content-Type、宽容读取会剥掉 BOM，准入候选必须与之
+// 一致，否则把请求体标成 multipart 或加 BOM 就能让白名单拿不到任何模型而放行。
+func TestFromBodyCandidatesFollowsWhatJSONHandlersParse(t *testing.T) {
+	body := []byte(`{"model":"claude-opus-4-8","messages":[]}`)
+	cases := []struct {
+		name        string
+		contentType string
+		body        []byte
+	}{
+		{name: "multipart 标签", contentType: "multipart/form-data; boundary=zzz", body: body},
+		{name: "无 boundary 的 multipart 标签", contentType: "multipart/form-data", body: body},
+		{name: "UTF-8 BOM", contentType: "application/json", body: append([]byte{0xEF, 0xBB, 0xBF}, body...)},
+		{name: "BOM 加 multipart 标签", contentType: "multipart/form-data", body: append([]byte{0xEF, 0xBB, 0xBF}, body...)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := FromBodyCandidates("/v1/messages", tc.contentType, tc.body)
+			if len(got) != 1 || got[0] != "claude-opus-4-8" {
+				t.Fatalf("candidates = %v, want [claude-opus-4-8]", got)
+			}
+			if route := FromBodyForRoute("/v1/messages", tc.contentType, tc.body); route != "claude-opus-4-8" {
+				t.Fatalf("route model = %q", route)
+			}
+		})
+	}
+}
+
+// 回归：multipart handler 跳过首个 boundary 之前的前导内容，前导内容是 JSON 时
+// 白名单必须同时看到表单里的 model，不能只取 JSON 解读。
+func TestFromBodyCandidatesMultipartWithJSONPreamble(t *testing.T) {
+	body := []byte("{}\r\n--B\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ngpt-image-2\r\n--B--\r\n")
+	got := FromBodyCandidates("/v1/images/edits", "multipart/form-data; boundary=B", body)
+	if len(got) != 1 || got[0] != "gpt-image-2" {
+		t.Fatalf("candidates = %v, want [gpt-image-2]", got)
 	}
 }

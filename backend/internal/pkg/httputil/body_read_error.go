@@ -3,6 +3,7 @@ package httputil
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -88,7 +89,7 @@ func DescribeRequestBodyReadFailure(req *http.Request, err error) RequestBodyRea
 			failure.MaxBytesLimit = maxErr.Limit
 		}
 		failure.Status = http.StatusRequestEntityTooLarge
-		failure.Message = "Request body is too large"
+		failure.Message = BodyTooLargeMessage(failure.MaxBytesLimit)
 	case RequestBodyReadErrorTimeout:
 		failure.Status = http.StatusRequestTimeout
 		failure.Message = "Timed out reading request body"
@@ -100,6 +101,15 @@ func DescribeRequestBodyReadFailure(req *http.Request, err error) RequestBodyRea
 		failure.Message = "Failed to read request body"
 	}
 	return failure
+}
+
+// BodyTooLargeMessage formats the 413 message without rounding down a partial MB.
+func BodyTooLargeMessage(limit int64) string {
+	const mb = 1024 * 1024
+	if limit >= mb && limit%mb == 0 {
+		return fmt.Sprintf("Request body too large, limit is %dMB", limit/mb)
+	}
+	return fmt.Sprintf("Request body too large, limit is %dB", limit)
 }
 
 // LogFields returns diagnostics that never include request content or error
