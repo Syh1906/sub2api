@@ -75,6 +75,16 @@ func verifyWaffo(t *testing.T, db *dbent.Client, svc *service.PaymentService, co
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"url": input["url"] + "#token=renewed", "tokenExpiresAt": time.Now().Add(time.Minute)})
+		case "/lookup":
+			var input map[string]string
+			var payment map[string]any
+			blob := transaction.Load().([]byte)
+			if json.NewDecoder(r.Body).Decode(&input) != nil || json.Unmarshal(blob, &payment) != nil ||
+				input["store"] != "shop" || input["mode"] != "test" || input["trade"] != payment["trade"] {
+				w.WriteHeader(409)
+				return
+			}
+			_, _ = w.Write(blob)
 		case "/transaction":
 			var input map[string]string
 			if json.NewDecoder(r.Body).Decode(&input) != nil || input["payment"] != "pay_waffo" || input["order"] != "ord_waffo" {
@@ -213,18 +223,56 @@ func verifyWaffo(t *testing.T, db *dbent.Client, svc *service.PaymentService, co
 	}
 	require.Nil(t, db.PaymentOrder.GetX(ctx, original.ID).PaidAt)
 	before := db.User.GetX(ctx, uid).Balance
+	verify := func() (*dbent.PaymentOrder, error) {
+		raw, err := json.Marshal(msg)
+		require.NoError(t, err)
+		transaction.Store(raw)
+		return svc.VerifyOrderByOutTradeNo(ctx, msg["trade"].(string), uid)
+	}
+	msg["status"] = "pending"
+	unpaid, err := verify()
+	require.NoError(t, err)
+	require.Nil(t, unpaid.PaidAt)
+	msg["status"] = "completed"
+	msg["paid"], msg["subtotal"] = 1100, 900
+	_, err = verify()
+	require.ErrorContains(t, err, "PAYMENT_MISMATCH")
+	msg["paid"], msg["subtotal"] = 1050, 1000
+	for key, value := range map[string]any{"store": "wrong", "mode": "prod", "buyer": "other", "product": "other", "paid": 999, "subtotal": 900, "refunded": 1} {
+		old := msg[key]
+		msg[key] = value
+		_, err = verify()
+		require.Error(t, err, key)
+		require.Nil(t, db.PaymentOrder.GetX(ctx, original.ID).PaidAt)
+		msg[key] = old
+	}
+	verified, err := verify()
+	require.NoError(t, err)
+	require.Equal(t, service.OrderStatusCompleted, verified.Status)
+	require.NotEmpty(t, verified.RechargeCode)
+	verifiedAgain, err := verify()
+	require.NoError(t, err)
+	require.Equal(t, verified.RechargeCode, verifiedAgain.RechargeCode)
 	require.NoError(t, send("fixture"))
 	paid := db.PaymentOrder.GetX(ctx, original.ID)
+	require.Equal(t, verified.RechargeCode, paid.RechargeCode)
 	require.Equal(t, 10.5, paid.PayAmount)
 	require.Nil(t, paid.CheckoutCiphertext)
 	require.Equal(t, before, db.User.GetX(ctx, uid).Balance)
 	require.NoError(t, send("fixture"))
 	require.Equal(t, paid.RechargeCode, db.PaymentOrder.GetX(ctx, original.ID).RechargeCode)
+	detail, err := svc.TextDetail(ctx, db.PaymentOrder.GetX(ctx, original.ID), true)
+	require.NoError(t, err)
+	require.Equal(t, paid.RechargeCode, detail.Code)
+	require.Nil(t, detail.RedeemedAt)
 	msg["payment"] = "other"
 	require.Error(t, send("fixture"))
 	msg["payment"] = "pay_waffo"
 	_, err = redeem.Redeem(ctx, uid, paid.RechargeCode)
 	require.NoError(t, err)
+	require.Equal(t, before+10, db.User.GetX(ctx, uid).Balance)
+	_, err = redeem.Redeem(ctx, uid, paid.RechargeCode)
+	require.Error(t, err)
 	require.Equal(t, before+10, db.User.GetX(ctx, uid).Balance)
 	require.NoError(t, svc.RequestRefund(ctx, paid.ID, uid, "unused"))
 	plan, _, err := svc.PrepareRefund(ctx, paid.ID, 10, "unused", false, true)
@@ -279,7 +327,23 @@ func verifyWaffo(t *testing.T, db *dbent.Client, svc *service.PaymentService, co
 	msg["order"], msg["payment"], msg["paidAt"] = "ord_notice", "pay_notice", time.Now().UTC()
 	delete(msg, "refunds")
 	delete(msg, "refundCreatedAt")
-	require.NoError(t, send("fixture"))
+	// 两个客户端同时核实原单，付款通知也在此时到达。
+	raw, err := json.Marshal(msg)
+	require.NoError(t, err)
+	transaction.Store(raw)
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, checkErr := svc.VerifyOrderByOutTradeNo(ctx, second.OutTradeNo, uid)
+			results <- checkErr
+		}()
+	}
+	notificationErr := svc.HandleWaffoEvent(ctx, raw, "fixture")
+	firstErr, secondErr := <-results, <-results
+	require.NoError(t, notificationErr)
+	require.NoError(t, firstErr)
+	require.NoError(t, secondErr)
+	require.Equal(t, before, db.User.GetX(ctx, uid).Balance)
 	code := db.PaymentOrder.GetX(ctx, second.OrderID).RechargeCode
 	require.NoError(t, svc.RequestRefund(ctx, second.OrderID, uid, "unused"))
 	plan, _, err = svc.PrepareRefund(ctx, second.OrderID, 10, "unused", false, true)
@@ -292,6 +356,36 @@ func verifyWaffo(t *testing.T, db *dbent.Client, svc *service.PaymentService, co
 	require.Equal(t, service.OrderStatusRefunded, db.PaymentOrder.GetX(ctx, second.OrderID).Status)
 	_, err = redeem.Redeem(ctx, uid, code)
 	require.Error(t, err)
+	require.Equal(t, before, db.User.GetX(ctx, uid).Balance)
+
+	// 付款通知未到，本地先关闭收银台。到期后仍可核实原单，不恢复付款入口。
+	req.PurchaseKey = "waffo-expired-lookup"
+	late, err := svc.CreateOrder(ctx, req)
+	require.NoError(t, err)
+	msg["event"], msg["refunded"], msg["trade"] = "order.completed", 0, late.OutTradeNo
+	msg["order"], msg["payment"], msg["paidAt"] = "ord_late", "pay_late", time.Now().UTC()
+	db.PaymentOrder.UpdateOneID(late.OrderID).SetExpiresAt(time.Now()).ExecX(ctx)
+	_, err = svc.ExpireTimedOutOrders(ctx)
+	require.NoError(t, err)
+	require.Equal(t, service.OrderStatusExpired, db.PaymentOrder.GetX(ctx, late.OrderID).Status)
+	_, err = svc.VerifyOrderByOutTradeNo(ctx, late.OutTradeNo, other)
+	require.ErrorContains(t, err, "FORBIDDEN")
+	msg["status"] = "pending"
+	unpaid, err = verify()
+	require.NoError(t, err)
+	require.Equal(t, service.OrderStatusExpired, unpaid.Status)
+	require.Nil(t, unpaid.PaidAt)
+	msg["status"], msg["paid"] = "completed", 999
+	_, err = verify()
+	require.ErrorContains(t, err, "PAYMENT_MISMATCH")
+	require.Nil(t, db.PaymentOrder.GetX(ctx, late.OrderID).PaidAt)
+	msg["paid"] = 1050
+	confirmed, err := verify()
+	require.NoError(t, err)
+	require.Equal(t, service.OrderStatusCompleted, confirmed.Status)
+	require.NotEmpty(t, confirmed.RechargeCode)
+	require.NoError(t, send("fixture"))
+	require.Equal(t, confirmed.RechargeCode, db.PaymentOrder.GetX(ctx, late.OrderID).RechargeCode)
 	require.Equal(t, before, db.User.GetX(ctx, uid).Balance)
 
 	// SDK 确认未发送时允许重试，发送结果未知时保留原单。

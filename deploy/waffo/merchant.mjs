@@ -99,23 +99,44 @@ export async function renew(client, config, input) {
   return { url: url.href, tokenExpiresAt: session.expiresAt }
 }
 
+const orderFields = `
+  id storeId status testMode currency orderMerchantExternalId merchantProvidedBuyerIdentity
+  onetimeProduct {id}
+  total {amount currency} subtotal {amount currency} taxAmount {amount currency} discountAmount {amount currency}
+  payments {
+    id status testMode createdAt amount {amount currency} refundedAmount {amount currency}
+    isFullyRefunded refunds {id status createdAt}
+  }`
+
 export async function transaction(client, config, orderID, paymentID) {
   const { onetimeOrder: order } = await query(client, `query($id: String!) {
-    onetimeOrder(id: $id) {
-      id storeId status testMode currency orderMerchantExternalId merchantProvidedBuyerIdentity
-      onetimeProduct {id}
-      total {amount currency} subtotal {amount currency} taxAmount {amount currency} discountAmount {amount currency}
-      payments {
-        id status testMode createdAt amount {amount currency} refundedAmount {amount currency}
-        isFullyRefunded refunds {id status createdAt}
-      }
-    }
+    onetimeOrder(id: $id) { ${orderFields} }
   }`, { id: orderID })
-  requireMatch(order?.id === orderID && order.storeId === config.store &&
+  requireMatch(order?.id === orderID)
+  return checkedPayment(config, order, order.payments.find(item => item.id === paymentID))
+}
+
+export async function lookup(client, config, { store, mode, trade }) {
+  requireMatch(store === config.store && mode === config.mode && trade)
+  const { onetimeOrders: orders } = await query(client, `query($store: String!, $trade: String!) {
+    onetimeOrders(storeId: $store, filter: {orderMerchantExternalId: {eq: $trade}}) { ${orderFields} }
+  }`, { store, trade })
+  // 外部单号由商户提供，渠道不保证唯一。没有唯一成功交易时不能补发。
+  requireMatch(Array.isArray(orders) && orders.length <= 1)
+  if (!orders.length) return { status: 'pending' }
+  const [order] = orders
+  requireMatch(order.orderMerchantExternalId === trade)
+  if (order.status !== 'completed') return { status: 'pending' }
+  const payments = order.payments.filter(item => item.status === 'succeeded')
+  requireMatch(payments.length === 1 && Array.isArray(payments[0].refunds))
+  return checkedPayment(config, order, payments[0])
+}
+
+function checkedPayment(config, order, payment) {
+  requireMatch(order.id && order.storeId === config.store &&
     order.testMode === (config.mode === 'test') && order.currency === 'USD' &&
     order.orderMerchantExternalId && order.merchantProvidedBuyerIdentity && order.onetimeProduct?.id)
-  const payment = order.payments.find(item => item.id === paymentID)
-  requireMatch(payment && payment.testMode === order.testMode && payment.status === 'succeeded')
+  requireMatch(payment?.id && payment.testMode === order.testMode && payment.status === 'succeeded')
   const total = usd(order.total)
   const paid = usd(payment.amount)
   const refunded = usd(payment.refundedAmount)

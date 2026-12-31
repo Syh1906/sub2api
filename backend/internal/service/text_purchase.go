@@ -92,6 +92,7 @@ func textRefundExpired(paidAt, at time.Time) bool {
 }
 
 type textPaidOrder struct {
+	Mode        string    `json:"mode"`
 	UpdatedAt   time.Time `json:"updated_at"`
 	ID          string    `json:"id"`
 	Product     string    `json:"product"`
@@ -139,7 +140,11 @@ func (s *PaymentService) HandleCreemEvent(ctx context.Context, raw []byte, signa
 		if err := json.Unmarshal(event.Object, &v); err != nil {
 			return err
 		}
-		return s.deliverTextPurchase(ctx, v)
+		if v.Status != "completed" || v.Units != 1 || v.Product.ID != v.Order.Product ||
+			v.Product.Billing != "onetime" || v.Product.Price != v.Order.Amount || v.Product.Currency != "USD" {
+			return infraerrors.Conflict("PAYMENT_MISMATCH", "checkout does not match the purchased product")
+		}
+		return s.deliverCreemPayment(ctx, v.Request, v.ID, v.Order)
 	case "refund.created":
 		var v textRefundEvent
 		if err := json.Unmarshal(event.Object, &v); err != nil {
@@ -151,29 +156,26 @@ func (s *PaymentService) HandleCreemEvent(ctx context.Context, raw []byte, signa
 	}
 }
 
-func (s *PaymentService) deliverTextPurchase(ctx context.Context, event textPaymentEvent) error {
+func (s *PaymentService) deliverCreemPayment(ctx context.Context, trade, checkoutID string, ord textPaidOrder) error {
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	o, err := tx.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(event.Request), paymentorder.OrderTypeEQ(TextVoucherOrder)).ForUpdate().Only(ctx)
+	o, err := tx.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(trade), paymentorder.OrderTypeEQ(TextVoucherOrder)).ForUpdate().Only(ctx)
 	if err != nil {
 		return err
 	}
-	ord := event.Order
 	base := int64(o.Amount * 100)
 	product, _ := o.ProviderSnapshot["product"].(string)
-	correctProduct := product != "" && event.Units == 1 && event.Product.Billing == "onetime" &&
-		event.Product.ID == product && event.Product.Price == base && event.Product.Currency == "USD"
 	correctAmount := ord.Amount == base && ord.Subtotal == base && ord.Discount == 0 && ord.Tax >= 0 &&
 		ord.Paid == ord.Due && (ord.Paid == base || ord.Paid == base+ord.Tax)
 	paid := ord.Type == "onetime" && ord.Status == "paid" && ord.Product == product && ord.Currency == "USD" && ord.ID != "" && ord.Transaction != ""
-	checkoutMatches := event.Status == "completed" && event.ID != "" && (o.PaymentTradeNo == "" || o.PaymentTradeNo == event.ID)
-	if o.PaymentType != "creem" || !correctProduct || !correctAmount || !paid || !checkoutMatches || o.ProviderSnapshot["mode"] != s.creemClient().mode {
+	checkoutMatches := checkoutID != "" && (o.PaymentTradeNo == "" || o.PaymentTradeNo == checkoutID)
+	if o.PaymentType != "creem" || product == "" || !correctAmount || !paid || !checkoutMatches || o.ProviderSnapshot["mode"] != s.creemClient().mode {
 		return infraerrors.Conflict("PAYMENT_MISMATCH", "checkout does not match the purchased product")
 	}
-	return issueTextVoucher(ctx, tx, o, event.ID, ord)
+	return issueTextVoucher(ctx, tx, o, checkoutID, ord)
 }
 
 func issueTextVoucher(ctx context.Context, tx *dbent.Tx, o *dbent.PaymentOrder, checkoutID string, ord textPaidOrder) error {

@@ -69,6 +69,7 @@ func TestTextPurchasePostgres(t *testing.T) {
 	var creates, refunds atomic.Int32
 	merchantStatus := "succeeded"
 	var queryTransaction map[string]any
+	var checkoutLookup map[string]any
 	// Intercept only the synthetic merchant calls in this test process.
 	original := http.DefaultTransport
 	http.DefaultTransport = voucherTransport(func(r *http.Request) (*http.Response, error) {
@@ -78,6 +79,13 @@ func TestTextPurchasePostgres(t *testing.T) {
 		var raw any
 		switch r.URL.Path {
 		case "/v1/checkouts":
+			if r.Method == http.MethodGet {
+				if r.URL.Query().Get("checkout_id") != checkoutLookup["id"] {
+					return nil, fmt.Errorf("wrong checkout query")
+				}
+				raw = checkoutLookup
+				break
+			}
 			var input map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 				return nil, err
@@ -160,6 +168,62 @@ func TestTextPurchasePostgres(t *testing.T) {
 		delete(order, "updated_at")
 		require.Error(t, send("checkout.completed", v, true))
 		order["updated_at"] = paidTime
+		if key == "one" || key == "two" {
+			// 未收到通知时，只有购买者能按原单向商户核实。
+			checkoutLookup = map[string]any{"id": v["id"], "mode": "test", "request_id": trade, "product": prod, "units": 1, "status": "pending"}
+			verify := func() (*dbent.PaymentOrder, error) { return svc.VerifyOrderByOutTradeNo(ctx, trade, u.ID) }
+			_, err = svc.VerifyOrderByOutTradeNo(ctx, trade, other.ID)
+			require.ErrorContains(t, err, "FORBIDDEN")
+			pending, err := verify()
+			require.NoError(t, err)
+			require.Nil(t, pending.PaidAt)
+			if key == "two" {
+				ent.PaymentOrder.UpdateOneID(res.OrderID).SetExpiresAt(time.Now()).ExecX(ctx)
+				_, err = svc.ExpireTimedOutOrders(ctx)
+				require.NoError(t, err)
+				require.Equal(t, service.OrderStatusExpired, ent.PaymentOrder.GetX(ctx, res.OrderID).Status)
+			}
+			checkoutLookup["status"], checkoutLookup["order"] = "completed", order
+			order["mode"] = "test"
+			queryTransaction = map[string]any{"mode": "test", "id": order["transaction"], "order": order["id"], "currency": "USD", "status": "paid", "type": "payment", "amount_paid": n * 100, "refunded_amount": 0}
+			for _, mismatch := range []struct {
+				data  map[string]any
+				name  string
+				wrong any
+			}{
+				{checkoutLookup, "request_id", "wrong"}, {checkoutLookup, "mode", "prod"}, {checkoutLookup, "product", "other"},
+				{order, "amount_paid", n*100 - 1}, {order, "currency", "EUR"}, {order, "type", "recurring"},
+				{queryTransaction, "type", "invoice"}, {queryTransaction, "mode", "prod"}, {queryTransaction, "amount_paid", 1},
+				{queryTransaction, "order", "wrong"}, {queryTransaction, "status", "pending"}, {queryTransaction, "refunded_amount", 1},
+			} {
+				old := mismatch.data[mismatch.name]
+				mismatch.data[mismatch.name] = mismatch.wrong
+				_, err = verify()
+				require.Error(t, err, mismatch.name)
+				require.Nil(t, ent.PaymentOrder.GetX(ctx, res.OrderID).PaidAt)
+				mismatch.data[mismatch.name] = old
+			}
+			if key == "two" {
+				checked := make(chan error, 1)
+				go func() {
+					_, checkErr := verify()
+					checked <- checkErr
+				}()
+				notificationErr := send("checkout.completed", v, true)
+				require.NoError(t, <-checked)
+				require.NoError(t, notificationErr)
+			}
+			paid, err := verify()
+			require.NoError(t, err)
+			require.Equal(t, service.OrderStatusCompleted, paid.Status)
+			require.NotEmpty(t, paid.RechargeCode)
+			checkoutLookup, queryTransaction = nil, nil
+			again, err := verify()
+			require.NoError(t, err)
+			require.Equal(t, paid.RechargeCode, again.RechargeCode)
+			require.NoError(t, send("checkout.completed", v, true))
+			require.Equal(t, paid.RechargeCode, ent.PaymentOrder.GetX(ctx, res.OrderID).RechargeCode)
+		}
 		require.NoError(t, send("checkout.completed", v, true))
 		require.NoError(t, send("checkout.completed", v, true))
 		o := ent.PaymentOrder.GetX(ctx, res.OrderID)

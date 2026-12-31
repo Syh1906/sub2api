@@ -331,7 +331,16 @@ func (s *PaymentService) VerifyOrderByOutTradeNo(ctx context.Context, outTradeNo
 		return nil, infraerrors.Forbidden("FORBIDDEN", "no permission for this order")
 	}
 	if o.OrderType == TextVoucherOrder {
-		return o, nil
+		// 到期只关闭收银台。支付通知缺失时，购买者仍可核实已经发给商户的原单。
+		if (o.Status != OrderStatusPending && o.Status != OrderStatusExpired) ||
+			o.ProviderSnapshot["checkout_phase"] == "ready" || o.PaidAt != nil {
+			return o, nil
+		}
+		if err := s.verifyTextPayment(ctx, o); err != nil {
+			return nil, err
+		}
+		// A webhook can also complete the order while the merchant lookup is in flight.
+		return s.entClient.PaymentOrder.Get(ctx, o.ID)
 	}
 	// Only verify orders that are still pending or recently expired
 	if o.Status == OrderStatusPending || o.Status == OrderStatusExpired {

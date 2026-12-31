@@ -131,6 +131,8 @@ func (s *PaymentService) retryableTextCheckout(ctx context.Context, o *dbent.Pay
 
 type creemCheckoutLookup struct {
 	creemCheckout
+	Mode    string          `json:"mode"`
+	Order   json.RawMessage `json:"order"`
 	Request string          `json:"request_id"`
 	Product json.RawMessage `json:"product"`
 	Units   int             `json:"units"`

@@ -17,6 +17,16 @@
 
 本次只完成源码与Git历史同步，未构建、发布或部署，也未执行数据库迁移。同步内容含上游新增迁移源码，运行环境升级前仍需按实际版本验证迁移、接口和数据保留，不能把同步成功等同于业务验收。
 
+## 积分订单主动核实付款（未发布）
+
+登录客户可将本人订单的 `out_trade_no` 提交到 `POST /api/v1/payment/orders/verify`。[核单服务](../backend/internal/service/text_payment_verify.go)按待付款或已过期的原单查询商户。过期后只核实原交易，不恢复收银台或创建新交易。未向商户发起结账、付款未确认或交易信息不符时不发码。公开查询接口不触发核实。
+
+- Creem 使用已保存的收银台编号，核对原请求、商品、件数、付款订单和未退款交易。没有收银台编号时，沿用原有收银台核对流程。
+- Waffo 需要同步更新 [SDK 服务](../deploy/waffo/server.mjs)。按店铺和外部单号查询，只接受唯一订单的一笔成功付款，并校验环境、买家、商品、美元实付与退款状态。
+- 核实成功与签名通知共用[发码事务](../backend/internal/service/text_purchase.go)。重复核实、通知迟到或重投均保留原码。购买者从 `GET /api/v1/payment/orders/:id` 读取未使用的兑换码，提交兑换后才增加余额。
+
+无需数据库迁移。[PostgreSQL 集成测试](../backend/internal/payment/integration/text_purchase_postgres_test.go)和 [Waffo SDK 测试](../deploy/waffo/merchant.test.mjs)使用模拟商户，覆盖未付款、金额不符、重复核实、通知与查询并发、重复兑换。真实渠道仍需在各自的测试环境验证。
+
 ## 版本检测与容器回退指引对齐（v0.2.22-fork.24）
 
 [实现提交 `2d8934793`](https://github.com/Syh1906/sub2api/commit/2d893479350bad07f99a707e0516e9ba0c26fd30) 已随 [v0.2.22-fork.24](https://github.com/Syh1906/sub2api/releases/tag/v0.2.22-fork.24) 发布。将后台版本检测、回退候选查询与前端容器指引对齐到本 fork（`Syh1906/sub2api` 与 `ghcr.io/syh1906/sub2api`），区分「发现版本」与「当前平台存在可原地替换的二进制归档」。影响管理员接口 `GET /api/v1/admin/system/check-updates`、`GET /api/v1/admin/system/rollback-versions`、`POST /api/v1/admin/system/update` 与 `POST /api/v1/admin/system/rollback`，均维持原有管理员权限。从 `v0.2.22-fork.23` 升级无需数据库迁移；Redis 更新缓存体新增 `repo` 校验字段使旧源缓存逻辑失效，接口响应新增 `in_place_supported` 字段。

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { authenticate, catalog, checkout, confirm, Rejected } from './merchant.mjs'
+import { authenticate, catalog, checkout, confirm, lookup, Rejected } from './merchant.mjs'
 
 const config = { store: 'shop', mode: 'test', products: { 10: 'one' } }
 const httpHook = { channel: 'http', events: ['order.completed'], testMode: true }
@@ -21,6 +21,39 @@ function fixture() {
   const event = { eventType: 'order.completed', data }
   return { client, payment, order, event, data }
 }
+
+test('按原店铺和外部单号精确查询，只接受唯一订单的一笔成功付款', async () => {
+  const { client, order, payment } = fixture()
+  const input = { trade: 'trade', store: 'shop', mode: 'test' }
+  let orders = [order]
+  client.graphql.query = async ({ query, variables }) => {
+    assert.match(query, /orderMerchantExternalId:\s*\{\s*eq:\s*\$trade/)
+    assert.deepEqual(variables, { store: 'shop', trade: 'trade' })
+    return { data: { onetimeOrders: orders } }
+  }
+  const read = () => lookup(client, config, input)
+  assert.equal((await read()).payment, payment.id)
+  await assert.rejects(lookup(client, config, { ...input, store: 'other' }), Rejected)
+  orders = []
+  assert.equal((await read()).status, 'pending')
+  orders = [order, order]
+  await assert.rejects(read(), Rejected)
+  orders = [{ ...order, orderMerchantExternalId: 'other' }]
+  await assert.rejects(read(), Rejected)
+  orders = [{ ...order, status: 'pending' }]
+  assert.equal((await read()).status, 'pending')
+  orders = [order]
+  order.payments.push({ ...payment, id: 'duplicate' })
+  await assert.rejects(read(), Rejected)
+  order.payments.pop()
+  payment.amount = money(999)
+  await assert.rejects(read(), Rejected)
+  payment.amount = money(1000)
+  payment.status = 'failed'
+  await assert.rejects(read(), Rejected)
+  client.graphql.query = async () => ({ errors: [{ message: 'unavailable' }] })
+  await assert.rejects(read(), /WAFFO_QUERY_FAILED/)
+})
 
 test('原单美分与收款通知美元只换算一次，保留原付款时间', async () => {
   const { client, payment, order, event, data } = fixture()

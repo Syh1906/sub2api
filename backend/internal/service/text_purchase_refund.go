@@ -20,6 +20,8 @@ type textRefundEvent struct {
 	Transaction creemTransaction `json:"transaction"`
 }
 type creemTransaction struct {
+	Mode     string `json:"mode"`
+	Type     string `json:"type"`
 	ID       string `json:"id"`
 	Order    string `json:"order"`
 	Currency string `json:"currency"`

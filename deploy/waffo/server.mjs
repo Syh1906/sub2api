@@ -1,7 +1,7 @@
 import { createServer } from 'node:http'
 import { lstat, unlink } from 'node:fs/promises'
 import { WaffoPancake } from '@waffo/pancake-ts'
-import { authenticate, catalog, checkout, confirm, NotDispatched, Rejected, renew, transaction } from './merchant.mjs'
+import { authenticate, catalog, checkout, confirm, lookup, NotDispatched, Rejected, renew, transaction } from './merchant.mjs'
 
 const env = process.env
 const client = new WaffoPancake({
@@ -35,6 +35,7 @@ async function handle(req) {
   const input = JSON.parse(raw)
   if (req.url === '/checkout') return checkout(client, config, input)
   if (req.url === '/renew') return renew(client, config, input)
+  if (req.url === '/lookup') return lookup(client, config, input)
   if (req.url === '/transaction') return transaction(client, config, input.order, input.payment)
   throw new Rejected('UNKNOWN_METHOD')
 }

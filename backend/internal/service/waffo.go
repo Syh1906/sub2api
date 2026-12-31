@@ -206,6 +206,22 @@ func (p waffoPayment) matches(o *dbent.PaymentOrder) bool {
 		p.Paid >= base && (p.Paid == base || p.Subtotal == base)
 }
 
+func (s *PaymentService) deliverWaffoPayment(ctx context.Context, trade string, p waffoPayment) error {
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	o, err := tx.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(trade), paymentorder.OrderTypeEQ(TextVoucherOrder)).ForUpdate().Only(ctx)
+	if err != nil {
+		return err
+	}
+	if !p.matches(o) || p.Status != "completed" || !p.unrefunded() || p.PaidAt.Before(o.CreatedAt.Truncate(time.Second)) {
+		return infraerrors.Conflict("PAYMENT_MISMATCH", "Waffo payment does not match this order")
+	}
+	return issueTextVoucher(ctx, tx, o, o.PaymentTradeNo, textPaidOrder{UpdatedAt: p.PaidAt, ID: p.Order, Transaction: p.Payment, Paid: p.Paid})
+}
+
 func (s *PaymentService) HandleWaffoEvent(ctx context.Context, raw []byte, signature string) error {
 	if signature == "" {
 		return infraerrors.Forbidden("INVALID_SIGNATURE", "missing Waffo signature")
@@ -217,22 +233,10 @@ func (s *PaymentService) HandleWaffoEvent(ctx context.Context, raw []byte, signa
 	if p.Ignored {
 		return nil
 	}
-	mismatch := infraerrors.Conflict("PAYMENT_MISMATCH", "Waffo payment does not match this order")
 	if p.Event == "order.completed" {
-		tx, err := s.entClient.Tx(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback() }()
-		o, err := tx.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(p.Trade), paymentorder.OrderTypeEQ(TextVoucherOrder)).ForUpdate().Only(ctx)
-		if err != nil {
-			return err
-		}
-		if !p.matches(o) || p.Status != "completed" || p.Refunded != 0 || p.PaidAt.Before(o.CreatedAt.Truncate(time.Second)) {
-			return mismatch
-		}
-		return issueTextVoucher(ctx, tx, o, o.PaymentTradeNo, textPaidOrder{UpdatedAt: p.PaidAt, ID: p.Order, Transaction: p.Payment, Paid: p.Paid})
+		return s.deliverWaffoPayment(ctx, p.Trade, p)
 	}
+	mismatch := infraerrors.Conflict("PAYMENT_MISMATCH", "Waffo payment does not match this order")
 	if p.Event != "refund.succeeded" && p.Event != "refund.failed" {
 		return mismatch
 	}
