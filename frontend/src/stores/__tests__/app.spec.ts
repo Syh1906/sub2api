@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { useAppStore } from '@/stores/app'
+import { checkUpdates } from '@/api/admin/system'
 import { getPublicSettings } from '@/api/auth'
 import type { PublicSettings } from '@/types'
 
@@ -80,6 +81,7 @@ describe('useAppStore', () => {
     setActivePinia(createPinia())
     vi.useFakeTimers()
     localStorage.clear()
+    vi.mocked(checkUpdates).mockReset()
     vi.mocked(getPublicSettings).mockReset()
     // 清除 window.__APP_CONFIG__
     delete (window as any).__APP_CONFIG__
@@ -476,6 +478,65 @@ describe('useAppStore', () => {
       expect((window as any).__APP_CONFIG__.table_page_size_options).toEqual([20, 100, 1000])
       expect(localStorage.getItem('table-page-size')).toBeNull()
       expect(localStorage.getItem('table-page-size-source')).toBeNull()
+    })
+  })
+
+  describe('版本检查状态管理', () => {
+    it('fetchVersion 保留 warning 且不把降级结果锁死为已加载缓存', async () => {
+      vi.mocked(checkUpdates)
+        .mockResolvedValueOnce({
+          current_version: '0.2.22-fork.23',
+          latest_version: '0.2.22-fork.23',
+          has_update: false,
+          in_place_supported: false,
+          cached: false,
+          warning: 'GitHub API returned 403',
+          build_type: 'release'
+        })
+        .mockResolvedValueOnce({
+          current_version: '0.2.22-fork.23',
+          latest_version: '0.2.22-fork.24',
+          has_update: true,
+          in_place_supported: false,
+          cached: false,
+          build_type: 'release'
+        })
+
+      const store = useAppStore()
+      await store.fetchVersion(false)
+
+      expect(store.versionWarning).toBe('GitHub API returned 403')
+      expect(store.versionLoaded).toBe(false)
+      expect(store.inPlaceUpdateSupported).toBe(false)
+
+      // Subsequent non-forced fetch retries because the previous check degraded with a warning
+      await store.fetchVersion(false)
+
+      expect(checkUpdates).toHaveBeenCalledTimes(2)
+      expect(store.versionWarning).toBe('')
+      expect(store.versionLoaded).toBe(true)
+      expect(store.hasUpdate).toBe(true)
+      expect(store.latestVersion).toBe('0.2.22-fork.24')
+    })
+
+    it('fetchVersion 请求抛错时写入 versionWarning 并在 clearVersionCache 时重置', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        vi.mocked(checkUpdates).mockRejectedValueOnce(new Error('network down'))
+
+        const store = useAppStore()
+        const result = await store.fetchVersion(false)
+
+        expect(result).toBeNull()
+        expect(store.versionWarning).toBe('network down')
+        expect(store.versionLoaded).toBe(false)
+
+        store.clearVersionCache()
+        expect(store.versionWarning).toBe('')
+        expect(store.inPlaceUpdateSupported).toBe(false)
+      } finally {
+        errorSpy.mockRestore()
+      }
     })
   })
 })

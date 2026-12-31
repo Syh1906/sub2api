@@ -15,22 +15,22 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"golang.org/x/mod/semver"
 )
 
 var (
 	ErrNoUpdateAvailable         = infraerrors.Conflict("ALREADY_UP_TO_DATE", "no update available; current version is latest")
 	ErrRollbackVersionNotAllowed = infraerrors.BadRequest("ROLLBACK_VERSION_NOT_ALLOWED", "version is not in the allowed rollback list")
+	ErrInPlaceUpdateUnsupported  = infraerrors.BadRequest("IN_PLACE_UPDATE_UNSUPPORTED", "in-place update is not supported for this release; update via container image instead")
 )
 
 const (
-	updateCacheKey = "update_check_cache"
 	updateCacheTTL = 1200 // 20 minutes
-	githubRepo     = "Wei-Shaw/sub2api"
+	githubRepo     = "Syh1906/sub2api"
 
 	// Security: allowed download domains for updates
 	allowedDownloadHost = "github.com"
@@ -41,8 +41,8 @@ const (
 
 	// Rollback: expose at most the 3 most recent versions older than current
 	maxRollbackVersions = 3
-	// Fetch a few extra releases so filtering (current/newer/prerelease) still leaves enough candidates
-	rollbackFetchPageSize = 15
+	// Single-page GitHub release window used to filter rollback candidates without extra API requests
+	rollbackFetchPageSize = 30
 )
 
 // UpdateCache defines cache operations for update service
@@ -79,13 +79,14 @@ func NewUpdateService(cache UpdateCache, githubClient GitHubReleaseClient, versi
 
 // UpdateInfo contains update information
 type UpdateInfo struct {
-	CurrentVersion string       `json:"current_version"`
-	LatestVersion  string       `json:"latest_version"`
-	HasUpdate      bool         `json:"has_update"`
-	ReleaseInfo    *ReleaseInfo `json:"release_info,omitempty"`
-	Cached         bool         `json:"cached"`
-	Warning        string       `json:"warning,omitempty"`
-	BuildType      string       `json:"build_type"` // "source" or "release"
+	CurrentVersion   string       `json:"current_version"`
+	LatestVersion    string       `json:"latest_version"`
+	HasUpdate        bool         `json:"has_update"`
+	InPlaceSupported bool         `json:"in_place_supported"`
+	ReleaseInfo      *ReleaseInfo `json:"release_info,omitempty"`
+	Cached           bool         `json:"cached"`
+	Warning          string       `json:"warning,omitempty"`
+	BuildType        string       `json:"build_type"` // "source" or "release"
 }
 
 // ReleaseInfo contains GitHub release details
@@ -118,9 +119,10 @@ type GitHubRelease struct {
 
 // RollbackVersion describes a release version the system can roll back to
 type RollbackVersion struct {
-	Version     string `json:"version"` // without "v" prefix, e.g. "0.1.146"
-	PublishedAt string `json:"published_at"`
-	HTMLURL     string `json:"html_url"`
+	Version          string `json:"version"` // without "v" prefix, e.g. "0.1.146"
+	PublishedAt      string `json:"published_at"`
+	HTMLURL          string `json:"html_url"`
+	InPlaceSupported bool   `json:"in_place_supported"`
 }
 
 type GitHubAsset struct {
@@ -163,10 +165,11 @@ func (s *UpdateService) CheckUpdate(ctx context.Context, force bool) (*UpdateInf
 // PerformUpdate downloads and applies the update
 // Uses atomic file replacement pattern for safe in-place updates
 func (s *UpdateService) PerformUpdate(ctx context.Context) error {
-	info, err := s.CheckUpdate(ctx, true)
+	info, err := s.fetchLatestRelease(ctx)
 	if err != nil {
 		return err
 	}
+	s.saveToCache(ctx, info)
 
 	if !info.HasUpdate {
 		return ErrNoUpdateAvailable
@@ -175,26 +178,47 @@ func (s *UpdateService) PerformUpdate(ctx context.Context) error {
 	return s.applyReleaseAssets(ctx, info.ReleaseInfo.Assets)
 }
 
-// applyReleaseAssets downloads the platform archive from the given release assets,
-// verifies its checksum, and atomically swaps the running binary.
-// Shared by PerformUpdate (latest) and RollbackToVersion (specific older version).
-func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []Asset) error {
-	// Find matching archive and checksum for current platform
-	archiveName := s.getArchiveName()
-	var downloadURL string
-	var checksumURL string
-
+// findCompatibleReleaseAsset returns the downloadable archive URL and optional
+// checksum URL supported by extractBinary for the current platform.
+// Only standard .tar.gz release archives are matched so unsupported attachments
+// (such as .zip, .tar.gz.sig, .tgz, .deb, .rpm) never report in-place support.
+func (s *UpdateService) findCompatibleReleaseAsset(releaseAssets []Asset) (downloadURL, checksumURL string) {
+	expectedSuffix := "_" + s.getArchiveName() + ".tar.gz"
 	for _, asset := range releaseAssets {
-		if strings.Contains(asset.Name, archiveName) && !strings.HasSuffix(asset.Name, ".txt") {
+		if downloadURL == "" && strings.HasSuffix(asset.Name, expectedSuffix) {
 			downloadURL = asset.DownloadURL
 		}
 		if asset.Name == "checksums.txt" {
 			checksumURL = asset.DownloadURL
 		}
 	}
+	return downloadURL, checksumURL
+}
 
+func (s *UpdateService) hasCompatibleReleaseAsset(releaseAssets []Asset) bool {
+	downloadURL, _ := s.findCompatibleReleaseAsset(releaseAssets)
+	return downloadURL != ""
+}
+
+func convertReleaseAssets(ghAssets []GitHubAsset) []Asset {
+	assets := make([]Asset, len(ghAssets))
+	for i, a := range ghAssets {
+		assets[i] = Asset{
+			Name:        a.Name,
+			DownloadURL: a.BrowserDownloadURL,
+			Size:        a.Size,
+		}
+	}
+	return assets
+}
+
+// applyReleaseAssets downloads the platform archive from the given release assets,
+// verifies its checksum, and atomically swaps the running binary.
+// Shared by PerformUpdate (latest) and RollbackToVersion (specific older version).
+func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []Asset) error {
+	downloadURL, checksumURL := s.findCompatibleReleaseAsset(releaseAssets)
 	if downloadURL == "" {
-		return fmt.Errorf("no compatible release found for %s/%s", runtime.GOOS, runtime.GOARCH)
+		return ErrInPlaceUpdateUnsupported
 	}
 
 	// SECURITY: Validate download URL is from trusted domain
@@ -315,9 +339,10 @@ func (s *UpdateService) ListRollbackVersions(ctx context.Context) ([]RollbackVer
 	versions := make([]RollbackVersion, 0, len(releases))
 	for _, r := range releases {
 		versions = append(versions, RollbackVersion{
-			Version:     strings.TrimPrefix(r.TagName, "v"),
-			PublishedAt: r.PublishedAt,
-			HTMLURL:     r.HTMLURL,
+			Version:          strings.TrimPrefix(strings.TrimSpace(r.TagName), "v"),
+			PublishedAt:      r.PublishedAt,
+			HTMLURL:          r.HTMLURL,
+			InPlaceSupported: s.hasCompatibleReleaseAsset(convertReleaseAssets(r.Assets)),
 		})
 	}
 	return versions, nil
@@ -339,7 +364,7 @@ func (s *UpdateService) RollbackToVersion(ctx context.Context, version string) e
 
 	var match *GitHubRelease
 	for _, r := range releases {
-		if strings.TrimPrefix(r.TagName, "v") == target {
+		if strings.TrimPrefix(strings.TrimSpace(r.TagName), "v") == target {
 			match = r
 			break
 		}
@@ -348,55 +373,66 @@ func (s *UpdateService) RollbackToVersion(ctx context.Context, version string) e
 		return ErrRollbackVersionNotAllowed
 	}
 
-	assets := make([]Asset, len(match.Assets))
-	for i, a := range match.Assets {
-		assets[i] = Asset{
-			Name:        a.Name,
-			DownloadURL: a.BrowserDownloadURL,
-			Size:        a.Size,
-		}
-	}
-
-	return s.applyReleaseAssets(ctx, assets)
+	return s.applyReleaseAssets(ctx, convertReleaseAssets(match.Assets))
 }
 
-// fetchRollbackCandidates fetches recent releases and keeps the newest
-// maxRollbackVersions entries strictly older than the current version.
+// fetchRollbackCandidates fetches the most recent rollbackFetchPageSize releases
+// and keeps up to maxRollbackVersions valid semver entries strictly older than
+// the current version, newest first.
 func (s *UpdateService) fetchRollbackCandidates(ctx context.Context) ([]*GitHubRelease, error) {
 	releases, err := s.githubClient.FetchRecentReleases(ctx, githubRepo, rollbackFetchPageSize)
 	if err != nil {
 		return nil, err
 	}
 
+	currentParsed, currentOK := parseVersion(s.currentVersion)
+	if !currentOK {
+		return []*GitHubRelease{}, nil
+	}
+
+	type candidateRelease struct {
+		release *GitHubRelease
+		version parsedVersion
+	}
+
 	seen := make(map[string]bool, len(releases))
-	candidates := make([]*GitHubRelease, 0, maxRollbackVersions)
+	candidates := make([]candidateRelease, 0, maxRollbackVersions)
 	for _, r := range releases {
 		if r == nil || r.Draft || r.Prerelease {
 			continue
 		}
-		v := strings.TrimPrefix(r.TagName, "v")
+		v := strings.TrimPrefix(strings.TrimSpace(r.TagName), "v")
 		if v == "" || seen[v] {
 			continue
 		}
+		parsed, ok := parseVersion(r.TagName)
+		if !ok {
+			continue
+		}
 		// Only versions strictly older than current (also excludes current itself)
-		if compareVersions(v, s.currentVersion) >= 0 {
+		if compareParsedVersions(parsed, currentParsed) >= 0 {
 			continue
 		}
 		seen[v] = true
-		candidates = append(candidates, r)
+		candidates = append(candidates, candidateRelease{
+			release: r,
+			version: parsed,
+		})
 	}
 
 	sort.SliceStable(candidates, func(i, j int) bool {
-		return compareVersions(
-			strings.TrimPrefix(candidates[i].TagName, "v"),
-			strings.TrimPrefix(candidates[j].TagName, "v"),
-		) > 0
+		return compareParsedVersions(candidates[i].version, candidates[j].version) > 0
 	})
 
 	if len(candidates) > maxRollbackVersions {
 		candidates = candidates[:maxRollbackVersions]
 	}
-	return candidates, nil
+
+	result := make([]*GitHubRelease, len(candidates))
+	for i, c := range candidates {
+		result[i] = c.release
+	}
+	return result, nil
 }
 
 func (s *UpdateService) fetchLatestRelease(ctx context.Context) (*UpdateInfo, error) {
@@ -405,21 +441,20 @@ func (s *UpdateService) fetchLatestRelease(ctx context.Context) (*UpdateInfo, er
 		return nil, err
 	}
 
-	latestVersion := strings.TrimPrefix(release.TagName, "v")
-
-	assets := make([]Asset, len(release.Assets))
-	for i, a := range release.Assets {
-		assets[i] = Asset{
-			Name:        a.Name,
-			DownloadURL: a.BrowserDownloadURL,
-			Size:        a.Size,
-		}
+	rawTag := strings.TrimSpace(release.TagName)
+	latestParsed, latestOK := parseVersion(rawTag)
+	latestVersion := rawTag
+	if latestOK {
+		latestVersion = strings.TrimPrefix(rawTag, "v")
 	}
+	currentParsed, currentOK := parseVersion(s.currentVersion)
+	assets := convertReleaseAssets(release.Assets)
 
 	return &UpdateInfo{
-		CurrentVersion: s.currentVersion,
-		LatestVersion:  latestVersion,
-		HasUpdate:      compareVersions(s.currentVersion, latestVersion) < 0,
+		CurrentVersion:   s.currentVersion,
+		LatestVersion:    latestVersion,
+		HasUpdate:        currentOK && latestOK && compareParsedVersions(currentParsed, latestParsed) < 0,
+		InPlaceSupported: s.hasCompatibleReleaseAsset(assets),
 		ReleaseInfo: &ReleaseInfo{
 			Name:        release.Name,
 			Body:        release.Body,
@@ -593,41 +628,51 @@ func (s *UpdateService) extractBinary(archivePath, destPath string) error {
 	return out.Close()
 }
 
+type updateCacheEntry struct {
+	Repo        string       `json:"repo"`
+	Latest      string       `json:"latest"`
+	ReleaseInfo *ReleaseInfo `json:"release_info"`
+	Timestamp   int64        `json:"timestamp"`
+}
+
 func (s *UpdateService) getFromCache(ctx context.Context) (*UpdateInfo, error) {
 	data, err := s.cache.GetUpdateInfo(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	var cached struct {
-		Latest      string       `json:"latest"`
-		ReleaseInfo *ReleaseInfo `json:"release_info"`
-		Timestamp   int64        `json:"timestamp"`
-	}
+	var cached updateCacheEntry
 	if err := json.Unmarshal([]byte(data), &cached); err != nil {
 		return nil, err
+	}
+
+	if cached.Repo != githubRepo {
+		return nil, fmt.Errorf("cache repo mismatch")
 	}
 
 	if time.Now().Unix()-cached.Timestamp > updateCacheTTL {
 		return nil, fmt.Errorf("cache expired")
 	}
 
+	var assets []Asset
+	if cached.ReleaseInfo != nil {
+		assets = cached.ReleaseInfo.Assets
+	}
+
 	return &UpdateInfo{
-		CurrentVersion: s.currentVersion,
-		LatestVersion:  cached.Latest,
-		HasUpdate:      compareVersions(s.currentVersion, cached.Latest) < 0,
-		ReleaseInfo:    cached.ReleaseInfo,
-		Cached:         true,
-		BuildType:      s.buildType,
+		CurrentVersion:   s.currentVersion,
+		LatestVersion:    cached.Latest,
+		HasUpdate:        hasNewerVersion(s.currentVersion, cached.Latest),
+		InPlaceSupported: s.hasCompatibleReleaseAsset(assets),
+		ReleaseInfo:      cached.ReleaseInfo,
+		Cached:           true,
+		BuildType:        s.buildType,
 	}, nil
 }
 
 func (s *UpdateService) saveToCache(ctx context.Context, info *UpdateInfo) {
-	cacheData := struct {
-		Latest      string       `json:"latest"`
-		ReleaseInfo *ReleaseInfo `json:"release_info"`
-		Timestamp   int64        `json:"timestamp"`
-	}{
+	cacheData := updateCacheEntry{
+		Repo:        githubRepo,
 		Latest:      info.LatestVersion,
 		ReleaseInfo: info.ReleaseInfo,
 		Timestamp:   time.Now().Unix(),
@@ -637,33 +682,98 @@ func (s *UpdateService) saveToCache(ctx context.Context, info *UpdateInfo) {
 	_ = s.cache.SetUpdateInfo(ctx, string(data), time.Duration(updateCacheTTL)*time.Second)
 }
 
-// compareVersions compares two semantic versions
-func compareVersions(current, latest string) int {
-	currentParts := parseVersion(current)
-	latestParts := parseVersion(latest)
-
-	for i := 0; i < 3; i++ {
-		if currentParts[i] < latestParts[i] {
-			return -1
-		}
-		if currentParts[i] > latestParts[i] {
-			return 1
-		}
-	}
-	return 0
+type parsedVersion struct {
+	// base is a valid SemVer string with leading "v" and no "+build" or "-fork.N" suffix.
+	base string
+	// fork is a strictly positive decimal revision without leading zeros ("1", "23", ...);
+	// empty string represents the base release without a "-fork.N" revision.
+	fork string
 }
 
-func parseVersion(v string) [3]int {
-	v = strings.TrimPrefix(v, "v")
-	if idx := strings.IndexByte(v, '-'); idx != -1 {
-		v = v[:idx]
+func hasNewerVersion(current, latest string) bool {
+	pa, aOK := parseVersion(current)
+	pb, bOK := parseVersion(latest)
+	if !aOK || !bOK {
+		return false
 	}
-	parts := strings.Split(v, ".")
-	result := [3]int{0, 0, 0}
-	for i := 0; i < len(parts) && i < 3; i++ {
-		if parsed, err := strconv.Atoi(parts[i]); err == nil {
-			result[i] = parsed
+	return compareParsedVersions(pa, pb) < 0
+}
+
+func compareParsedVersions(a, b parsedVersion) int {
+	if cmp := semver.Compare(a.base, b.base); cmp != 0 {
+		return cmp
+	}
+	if a.fork == b.fork {
+		return 0
+	}
+	if a.fork == "" {
+		return -1
+	}
+	if b.fork == "" {
+		return 1
+	}
+	if len(a.fork) != len(b.fork) {
+		if len(a.fork) < len(b.fork) {
+			return -1
+		}
+		return 1
+	}
+	if a.fork < b.fork {
+		return -1
+	}
+	return 1
+}
+
+func parseVersion(raw string) (parsedVersion, bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return parsedVersion{}, false
+	}
+	if !strings.HasPrefix(v, "v") {
+		v = "v" + v
+	}
+	if !semver.IsValid(v) {
+		return parsedVersion{}, false
+	}
+	withoutBuild := strings.TrimSuffix(v, semver.Build(v))
+	// Require full major.minor.patch core (rejects "2026" and "2026.12").
+	corePart := strings.TrimSuffix(withoutBuild, semver.Prerelease(withoutBuild))
+	if strings.Count(corePart, ".") != 2 {
+		return parsedVersion{}, false
+	}
+
+	if base, fork, ok := splitForkSuffix(withoutBuild); ok {
+		return parsedVersion{base: base, fork: fork}, true
+	}
+	return parsedVersion{base: withoutBuild}, true
+}
+
+func splitForkSuffix(withoutBuild string) (base, fork string, ok bool) {
+	sep := strings.LastIndex(withoutBuild, "-fork.")
+	if sep <= 0 {
+		return "", "", false
+	}
+	forkNum := withoutBuild[sep+len("-fork."):]
+	if !isStrictPositiveDecimal(forkNum) {
+		return "", "", false
+	}
+	candidateBase := withoutBuild[:sep]
+	// Only treat a single trailing "-fork.N" as a fork revision; reject multi-fork
+	// chains regardless of nesting depth (e.g. "-fork.1-fork.2" or "-fork.1-fork.2-fork.3").
+	if strings.Contains(candidateBase, "-fork.") || !semver.IsValid(candidateBase) {
+		return "", "", false
+	}
+	return candidateBase, forkNum, true
+}
+
+func isStrictPositiveDecimal(raw string) bool {
+	if len(raw) == 0 || raw[0] < '1' || raw[0] > '9' {
+		return false
+	}
+	for i := 1; i < len(raw); i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return false
 		}
 	}
-	return result
+	return true
 }

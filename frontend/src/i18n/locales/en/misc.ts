@@ -22,6 +22,7 @@ export default {
     currentVersion: 'Current Version',
     latestVersion: 'Latest Version',
     upToDate: "You're running the latest version.",
+    checkFailed: 'Update check failed',
     updateAvailable: 'A new version is available!',
     releaseNotes: 'Release Notes',
     noReleaseNotes: 'No release notes',
@@ -47,16 +48,16 @@ export default {
     rollingBack: 'Rolling back...',
     rollbackComplete: 'Rollback Complete',
     rollbackFailed: 'Rollback Failed',
+    manualUpdateCommand: 'Container image update',
     manualRollbackCommand: 'Manual rollback',
     copyCommand: 'Copy',
     copied: 'Copied',
     noRollbackVersions: 'No versions available for rollback',
     loadVersionsFailed: 'Failed to load versions',
     rollbackSourceHint: 'Online rollback is not available for source builds',
-    deployScript: 'Script',
-    deployDocker: 'Docker',
-    dockerEditCompose: 'Edit the image tag in docker-compose.yml',
-    dockerRecreate: 'Recreate the container'
+    deployDocker: 'Docker · GHCR (linux/amd64)',
+    dockerEditCompose: '1. Set the service image in Compose',
+    dockerRecreate: '2. Pull & recreate service in Compose dir (replace sub2api if renamed)'
   },
 
   // Recharge / Subscription Page

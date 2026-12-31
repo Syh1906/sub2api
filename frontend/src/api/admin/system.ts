@@ -15,6 +15,7 @@ export interface VersionInfo {
   current_version: string
   latest_version: string
   has_update: boolean
+  in_place_supported?: boolean
   release_info?: ReleaseInfo
   cached: boolean
   warning?: string
@@ -49,6 +50,7 @@ export interface RollbackVersionInfo {
   version: string
   published_at: string
   html_url: string
+  in_place_supported?: boolean
 }
 
 /**

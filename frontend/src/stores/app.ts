@@ -41,6 +41,8 @@ export const useAppStore = defineStore('app', () => {
   const currentVersion = ref<string>('')
   const latestVersion = ref<string>('')
   const hasUpdate = ref<boolean>(false)
+  const inPlaceUpdateSupported = ref<boolean>(false)
+  const versionWarning = ref<string>('')
   const buildType = ref<string>('source')
   const releaseInfo = ref<ReleaseInfo | null>(null)
 
@@ -247,8 +249,10 @@ export const useAppStore = defineStore('app', () => {
         current_version: currentVersion.value,
         latest_version: latestVersion.value,
         has_update: hasUpdate.value,
+        in_place_supported: inPlaceUpdateSupported.value,
         build_type: buildType.value,
         release_info: releaseInfo.value || undefined,
+        warning: versionWarning.value || undefined,
         cached: true
       }
     }
@@ -264,11 +268,18 @@ export const useAppStore = defineStore('app', () => {
       currentVersion.value = data.current_version
       latestVersion.value = data.latest_version
       hasUpdate.value = data.has_update
+      inPlaceUpdateSupported.value = Boolean(data.in_place_supported)
       buildType.value = data.build_type || 'source'
       releaseInfo.value = data.release_info || null
-      versionLoaded.value = true
+      versionWarning.value = data.warning || ''
+      // Do not lock in a degraded/failed check as a clean loaded cache
+      versionLoaded.value = !data.warning
       return data
     } catch (error) {
+      const err = error as { response?: { data?: { message?: string } }; message?: string }
+      versionWarning.value =
+        err.response?.data?.message || err.message || i18n.global.t('version.checkFailed')
+      versionLoaded.value = false
       console.error('Failed to fetch version:', error)
       return null
     } finally {
@@ -282,6 +293,8 @@ export const useAppStore = defineStore('app', () => {
   function clearVersionCache(): void {
     versionLoaded.value = false
     hasUpdate.value = false
+    inPlaceUpdateSupported.value = false
+    versionWarning.value = ''
   }
 
   // ==================== Public Settings Management ====================
@@ -461,6 +474,8 @@ export const useAppStore = defineStore('app', () => {
     currentVersion,
     latestVersion,
     hasUpdate,
+    inPlaceUpdateSupported,
+    versionWarning,
     buildType,
     releaseInfo,
 

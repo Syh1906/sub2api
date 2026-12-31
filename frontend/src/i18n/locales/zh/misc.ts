@@ -22,6 +22,7 @@ export default {
     currentVersion: '当前版本',
     latestVersion: '最新版本',
     upToDate: '已是最新版本',
+    checkFailed: '版本检查失败',
     updateAvailable: '有新版本可用！',
     releaseNotes: '更新日志',
     noReleaseNotes: '暂无更新日志',
@@ -46,16 +47,16 @@ export default {
     rollingBack: '正在回退...',
     rollbackComplete: '回退完成',
     rollbackFailed: '回退失败',
+    manualUpdateCommand: '容器镜像更新方式',
     manualRollbackCommand: '手动回退方式',
     copyCommand: '复制',
     copied: '已复制',
     noRollbackVersions: '暂无可回退的版本',
     loadVersionsFailed: '获取版本列表失败',
     rollbackSourceHint: '源码构建不支持在线回退',
-    deployScript: '脚本部署',
-    deployDocker: 'Docker',
-    dockerEditCompose: '修改 docker-compose.yml 中的镜像版本',
-    dockerRecreate: '重新创建容器'
+    deployDocker: 'Docker · GHCR (linux/amd64)',
+    dockerEditCompose: '1. 更新 Compose 中的镜像地址',
+    dockerRecreate: '2. 在 Compose 目录拉取并重建服务（自定义服务名请替换 sub2api）'
   },
 
   // Recharge / Subscription Page
