@@ -225,7 +225,7 @@ func (s *PaymentService) deliverWaffoPayment(ctx context.Context, trade string, 
 	}
 	// An old order.completed may arrive with either a stale paid snapshot or
 	// the current full refund. Neither can re-open a refunded purchase.
-	if !p.unrefunded() && !(o.Status == OrderStatusRefunded && p.Refunded == p.Paid) {
+	if !p.unrefunded() && (o.Status != OrderStatusRefunded || p.Refunded != p.Paid) {
 		return infraerrors.Conflict("PAYMENT_MISMATCH", "Waffo payment is not eligible for fulfillment")
 	}
 	if refundBeforeIssue(o) {
