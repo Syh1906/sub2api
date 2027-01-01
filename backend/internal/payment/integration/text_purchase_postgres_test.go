@@ -66,10 +66,11 @@ func TestTextPurchasePostgres(t *testing.T) {
 	for key, val := range map[string]string{"CREEM_MODE": "test", "CREEM_API_KEY": "fixture", "CREEM_WEBHOOK_SECRET": "fixture-signature", "CREEM_PRODUCT_10": "prod_10", "CREEM_PRODUCT_20": "prod_20", "CREEM_PRODUCT_50": "prod_50", "CREEM_PRODUCT_100": "prod_100"} {
 		t.Setenv(key, val)
 	}
-	var creates, refunds atomic.Int32
+	var creates, refunds, transactionReads atomic.Int32
 	merchantStatus := "succeeded"
 	var queryTransaction map[string]any
 	var checkoutLookup map[string]any
+	var afterTransactionRead func()
 	// Intercept only the synthetic merchant calls in this test process.
 	original := http.DefaultTransport
 	http.DefaultTransport = voucherTransport(func(r *http.Request) (*http.Response, error) {
@@ -114,6 +115,10 @@ func TestTextPurchasePostgres(t *testing.T) {
 			}
 			raw = map[string]string{"status": merchantStatus}
 		case "/v1/transactions":
+			transactionReads.Add(1)
+			if queryTransaction == nil {
+				return nil, io.ErrUnexpectedEOF
+			}
 			if r.URL.Query().Get("transaction_id") != queryTransaction["id"] {
 				return nil, fmt.Errorf("wrong transaction query")
 			}
@@ -122,6 +127,11 @@ func TestTextPurchasePostgres(t *testing.T) {
 			return nil, fmt.Errorf("unexpected merchant path %s", r.URL.Path)
 		}
 		b, _ := json.Marshal(raw)
+		if r.URL.Path == "/v1/transactions" && afterTransactionRead != nil {
+			run := afterTransactionRead
+			afterTransactionRead = nil
+			run()
+		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(b))), Header: http.Header{}}, nil
 	})
 	defer func() { http.DefaultTransport = original }()
@@ -138,6 +148,7 @@ func TestTextPurchasePostgres(t *testing.T) {
 	balance := func() float64 { return ent.User.GetX(ctx, u.ID).Balance }
 	purchase := func(n int, key string) (*dbent.PaymentOrder, string) {
 		before := balance()
+		beforeCodes := ent.RedeemCode.Query().CountX(ctx)
 		req := service.CreateOrderRequest{UserID: u.ID, PurchaseKey: key, Amount: float64(n), OrderType: service.TextVoucherOrder, PaymentType: "creem", ReturnURL: "https://example.invalid/payment/result", SrcHost: "example.invalid"}
 		start := creates.Load()
 		res, err := svc.CreateOrder(ctx, req)
@@ -155,6 +166,7 @@ func TestTextPurchasePostgres(t *testing.T) {
 		}
 		order := map[string]any{"updated_at": paidTime, "id": "ord_" + trade, "product": prod, "transaction": "tran_" + trade, "amount": n * 100, "sub_total": n * 100, "amount_due": n * 100, "amount_paid": n * 100, "currency": "USD", "status": "paid", "type": "onetime"}
 		v := map[string]any{"request_id": trade, "id": "ch_" + trade, "units": 1, "status": "completed", "product": map[string]any{"id": prod, "billing_type": "onetime", "price": n * 100, "currency": "USD"}, "order": order}
+		queryTransaction = map[string]any{"mode": "test", "id": order["transaction"], "order": order["id"], "currency": "USD", "status": "paid", "type": "payment", "amount_paid": n * 100, "refunded_amount": 0}
 		require.Error(t, send("checkout.completed", v, false))
 		order["currency"] = "EUR"
 		require.Error(t, send("checkout.completed", v, true))
@@ -185,7 +197,22 @@ func TestTextPurchasePostgres(t *testing.T) {
 			}
 			checkoutLookup["status"], checkoutLookup["order"] = "completed", order
 			order["mode"] = "test"
-			queryTransaction = map[string]any{"mode": "test", "id": order["transaction"], "order": order["id"], "currency": "USD", "status": "paid", "type": "payment", "amount_paid": n * 100, "refunded_amount": 0}
+			// The checkout and signed event still say paid after the transaction was refunded.
+			queryTransaction["status"], queryTransaction["refunded_amount"] = "refunded", n*100
+			_, err = verify()
+			require.ErrorContains(t, err, "PAYMENT_MISMATCH")
+			require.ErrorContains(t, send("checkout.completed", v, true), "PAYMENT_MISMATCH")
+			queryTransaction["status"], queryTransaction["refunded_amount"] = "paid", 1
+			require.ErrorContains(t, send("checkout.completed", v, true), "PAYMENT_MISMATCH")
+			current := queryTransaction
+			queryTransaction = nil
+			readErr := send("checkout.completed", v, true)
+			require.ErrorIs(t, readErr, io.ErrUnexpectedEOF)
+			require.NotContains(t, readErr.Error(), order["transaction"])
+			queryTransaction = current
+			queryTransaction["refunded_amount"] = nil // Creem also returns null on paid transactions.
+			require.Equal(t, beforeCodes, ent.RedeemCode.Query().CountX(ctx))
+			require.Nil(t, ent.PaymentOrder.GetX(ctx, res.OrderID).PaidAt)
 			for _, mismatch := range []struct {
 				data  map[string]any
 				name  string
@@ -225,7 +252,11 @@ func TestTextPurchasePostgres(t *testing.T) {
 			require.Equal(t, paid.RechargeCode, ent.PaymentOrder.GetX(ctx, res.OrderID).RechargeCode)
 		}
 		require.NoError(t, send("checkout.completed", v, true))
+		reads := transactionReads.Load()
+		queryTransaction = nil // A matching replay after fulfillment requires no merchant read.
 		require.NoError(t, send("checkout.completed", v, true))
+		require.Equal(t, reads, transactionReads.Load())
+		require.Equal(t, beforeCodes+1, ent.RedeemCode.Query().CountX(ctx))
 		o := ent.PaymentOrder.GetX(ctx, res.OrderID)
 		require.True(t, o.PaidAt.Equal(paidTime))
 		require.True(t, o.CompletedAt.After(*o.PaidAt))
@@ -288,7 +319,7 @@ func TestTextPurchasePostgres(t *testing.T) {
 	event := map[string]any{"id": "ref_fixture", "status": "succeeded", "refund_currency": "USD", "refund_amount": 5000, "transaction": map[string]any{"id": "tran_" + c.OutTradeNo, "order": "ord_" + c.OutTradeNo, "amount_paid": 5000, "refunded_amount": 5000, "currency": "USD", "status": "refunded"}}
 	transaction := event["transaction"].(map[string]any)
 	transaction["status"], transaction["refunded_amount"] = "paid", nil
-	queryTransaction = map[string]any{"id": transaction["id"], "order": transaction["order"], "amount_paid": 5000, "currency": "USD", "status": "paid"}
+	queryTransaction = map[string]any{"id": transaction["id"], "order": transaction["order"], "amount_paid": 5000, "currency": "USD", "status": "paid", "type": "payment", "mode": "test"}
 	require.Error(t, send("refund.created", event, true))
 	require.Equal(t, service.OrderStatusRefundPending, ent.PaymentOrder.GetX(ctx, c.ID).Status)
 	queryTransaction["status"], queryTransaction["refunded_amount"] = "refunded", 5000
@@ -361,6 +392,151 @@ func TestTextPurchasePostgres(t *testing.T) {
 	verifyRefundRecovery(t, ent, svc, redeem, purchase, &merchantStatus, &queryTransaction, &refunds)
 	operator := ent.User.Create().SetEmail("orders-admin@example.invalid").SetUsername("operator").SetRole("admin").SetPasswordHash("fixture").SaveX(ctx)
 	verifyOrderUsageHTTP(t, svc, users, u.ID, operator.ID, h.ID, hc)
+	t.Run("Creem refund delivery order", func(t *testing.T) {
+		for _, scenario := range []string{
+			"refund first", "refund during payment lookup", "checkout unavailable", "taxed checkout unavailable",
+			"refund after issuance", "refund after redemption", "local refund first",
+		} {
+			t.Run(scenario, func(t *testing.T) {
+				initialBalance := balance()
+				initialCodes := ent.RedeemCode.Query().CountX(ctx)
+				res, err := svc.CreateOrder(ctx, service.CreateOrderRequest{
+					UserID: u.ID, PurchaseKey: "creem-" + strings.ReplaceAll(scenario, " ", "-"), Amount: 10,
+					OrderType: service.TextVoucherOrder, PaymentType: "creem",
+					ReturnURL: "https://example.invalid/payment/result", SrcHost: "example.invalid",
+				})
+				require.NoError(t, err)
+				trade := res.OutTradeNo
+				order := map[string]any{
+					"id": "ord_" + trade, "transaction": "tran_" + trade, "mode": "test",
+					"updated_at": time.Now().UTC().Add(-time.Minute), "product": "prod_10", "currency": "USD",
+					"amount": 1000, "sub_total": 1000, "amount_due": 1000, "amount_paid": 1000, "status": "paid", "type": "onetime",
+				}
+				checkoutLookup = map[string]any{"id": "ch_" + trade, "mode": "test", "request_id": trade, "product": "prod_10", "units": 1, "status": "completed", "order": order}
+				paymentEvent := map[string]any{
+					"id": checkoutLookup["id"], "request_id": trade, "status": "completed", "units": 1, "order": order,
+					"product": map[string]any{"id": "prod_10", "billing_type": "onetime", "price": 1000, "currency": "USD"},
+				}
+				snapshot := map[string]any{"mode": "test", "id": order["transaction"], "order": order["id"], "status": "paid", "type": "payment", "amount_paid": 1000, "currency": "USD"}
+				queryTransaction = snapshot
+				refundEvent := map[string]any{
+					"id": "ref_" + trade, "status": "succeeded", "refund_amount": 1000, "refund_currency": "USD",
+					"transaction": snapshot, "checkout": map[string]any{"id": checkoutLookup["id"], "request_id": trade, "mode": "test"},
+				}
+				refunded := map[string]any{"mode": "test", "id": order["transaction"], "order": order["id"], "status": "refunded", "type": "payment", "amount_paid": 1000, "refunded_amount": 1000, "currency": "USD"}
+				if scenario == "taxed checkout unavailable" {
+					order["tax_amount"], order["amount_due"], order["amount_paid"] = 100, 1100, 1100
+					snapshot["amount_paid"], refundEvent["refund_amount"] = 1100, 1100
+					refunded["amount_paid"], refunded["refunded_amount"] = 1100, 1100
+				}
+				paymentNotice := func() error { return send("checkout.completed", paymentEvent, true) }
+				refundNotice := func() error { return send("refund.created", refundEvent, true) }
+				var issuedCode string
+				switch scenario {
+				case "refund first":
+					refundEvent["order"] = order
+					refundEvent["refund_amount"] = 500
+					require.Error(t, refundNotice())
+					refundEvent["refund_amount"] = 1000
+					snapshot["order"] = "another"
+					require.Error(t, refundNotice())
+					snapshot["order"] = order["id"]
+					require.Equal(t, service.OrderStatusPending, ent.PaymentOrder.GetX(ctx, res.OrderID).Status)
+					require.Error(t, refundNotice(), "the original transaction is still paid")
+					require.Equal(t, service.OrderStatusRefundPending, ent.PaymentOrder.GetX(ctx, res.OrderID).Status)
+					result, err := svc.QueryAndFinalizeRefund(ctx, res.OrderID)
+					require.NoError(t, err)
+					require.Equal(t, "pending", result.Warning)
+					require.NoError(t, paymentNotice())
+					require.Equal(t, initialCodes, ent.RedeemCode.Query().CountX(ctx))
+					queryTransaction = refunded
+					require.NoError(t, refundNotice())
+				case "refund during payment lookup", "checkout unavailable", "taxed checkout unavailable":
+					// The first merchant response is already in flight when the refund commits.
+					original := checkoutLookup
+					afterTransactionRead = func() {
+						checkoutLookup = nil
+						if scenario != "refund during payment lookup" {
+							require.ErrorContains(t, refundNotice(), "wrong checkout query")
+						} else {
+							refundEvent["order"] = order
+							queryTransaction = nil
+							require.ErrorIs(t, refundNotice(), io.ErrUnexpectedEOF)
+						}
+					}
+					require.NoError(t, paymentNotice())
+					require.Equal(t, initialCodes, ent.RedeemCode.Query().CountX(ctx))
+					require.Equal(t, service.OrderStatusRefundPending, ent.PaymentOrder.GetX(ctx, res.OrderID).Status)
+					checkoutLookup = original
+					queryTransaction = refunded
+					if scenario == "taxed checkout unavailable" {
+						order["tax_amount"] = 0
+						_, err = svc.QueryAndFinalizeRefund(ctx, res.OrderID)
+						require.Error(t, err, "the extra charge must match the original tax")
+						require.Equal(t, service.OrderStatusRefundPending, ent.PaymentOrder.GetX(ctx, res.OrderID).Status)
+						order["tax_amount"] = 100
+					}
+					result, err := svc.QueryAndFinalizeRefund(ctx, res.OrderID)
+					require.NoError(t, err)
+					require.True(t, result.Success)
+				default:
+					require.NoError(t, paymentNotice())
+					issuedCode = ent.PaymentOrder.GetX(ctx, res.OrderID).RechargeCode
+					require.NotEmpty(t, issuedCode)
+					initialCodes++
+					if scenario == "refund after redemption" {
+						_, err = redeem.Redeem(ctx, u.ID, issuedCode)
+						require.NoError(t, err)
+						queryTransaction = refunded
+						require.ErrorContains(t, refundNotice(), "REFUND_RECONCILIATION_REQUIRED")
+						require.Equal(t, initialBalance+10, balance())
+						return
+					}
+					if scenario == "local refund first" {
+						require.NoError(t, svc.RequestRefund(ctx, res.OrderID, u.ID, "unused"))
+					}
+					queryTransaction = nil
+					require.ErrorIs(t, refundNotice(), io.ErrUnexpectedEOF)
+					held := ent.PaymentOrder.GetX(ctx, res.OrderID)
+					require.Equal(t, service.OrderStatusRefundPending, held.Status)
+					detail, err := svc.TextDetail(ctx, held, true)
+					require.NoError(t, err)
+					require.Empty(t, detail.Code)
+					_, _, err = svc.PrepareRefund(ctx, res.OrderID, held.Amount, "retry", false, true)
+					require.Error(t, err)
+					_, err = redeem.Redeem(ctx, u.ID, issuedCode)
+					require.Error(t, err)
+					queryTransaction = refunded
+					require.NoError(t, refundNotice())
+				}
+				checkoutLookup, queryTransaction = nil, nil
+				require.NoError(t, refundNotice())
+				delete(refundEvent, "checkout")
+				require.NoError(t, refundNotice(), "a replay may carry only the transaction reference")
+				require.NoError(t, paymentNotice())
+				o, err := svc.VerifyOrderByOutTradeNo(ctx, trade, u.ID)
+				require.NoError(t, err)
+				require.Equal(t, service.OrderStatusRefunded, o.Status)
+				require.NotNil(t, o.RefundAt)
+				require.Equal(t, 10.0, o.RefundAmount)
+				require.Nil(t, o.PayURL)
+				detail, err := svc.TextDetail(ctx, o, true)
+				require.NoError(t, err)
+				require.Equal(t, "refund", detail.Reason)
+				require.Empty(t, detail.Code)
+				policy := service.ProvidePaymentService(ent, payment.NewRegistry(), nil, redeem, nil, payConfig, users, nil, nil, nil, &config.Config{TextVoucherUnredeemedFrom: *o.PaidAt})
+				summary, err := policy.TextVoucherSummaries(ctx, []*dbent.PaymentOrder{o})
+				require.NoError(t, err)
+				require.True(t, summary[o.ID].RefundRequiresUnredeemed)
+				require.Equal(t, initialCodes, ent.RedeemCode.Query().CountX(ctx))
+				if issuedCode != "" {
+					_, err = redeem.Redeem(ctx, u.ID, issuedCode)
+					require.Error(t, err)
+				}
+				require.Equal(t, initialBalance, balance())
+			})
+		}
+	})
 	t.Run("unredeemed refunds", func(t *testing.T) {
 		order, code := purchase(10, "policy-change")
 		before := balance()

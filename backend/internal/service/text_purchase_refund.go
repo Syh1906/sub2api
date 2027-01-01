@@ -4,21 +4,32 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
-	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"math"
 	"net/url"
 	"strings"
 	"time"
+
+	sqlbuilder "entgo.io/ent/dialect/sql"
+	"entgo.io/ent/dialect/sql/sqljson"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
 type textRefundEvent struct {
+	Order    *textPaidOrder `json:"order"`
+	Checkout struct {
+		ID      string `json:"id"`
+		Request string `json:"request_id"`
+		Mode    string `json:"mode"`
+	} `json:"checkout"`
 	ID          string           `json:"id"`
 	Status      string           `json:"status"`
 	Amount      int64            `json:"refund_amount"`
 	Currency    string           `json:"refund_currency"`
 	Transaction creemTransaction `json:"transaction"`
 }
+
 type creemTransaction struct {
 	Mode     string `json:"mode"`
 	Type     string `json:"type"`
@@ -180,9 +191,12 @@ func (s *PaymentService) dispatchTextRefund(ctx context.Context, o *dbent.Paymen
 		return "", creemNotSent{err}
 	}
 	defer func() { _ = tx.Rollback() }()
-	_, err = tx.PaymentOrder.Query().Where(paymentorder.ID(o.ID), paymentorder.RefundRequestedAtEQ(*o.RefundRequestedAt), paymentorder.StatusEQ(OrderStatusRefundPending)).ForUpdate().Only(ctx)
+	current, err := tx.PaymentOrder.Query().Where(paymentorder.ID(o.ID), paymentorder.RefundRequestedAtEQ(*o.RefundRequestedAt), paymentorder.StatusEQ(OrderStatusRefundPending)).ForUpdate().Only(ctx)
 	if err != nil {
 		return "", creemNotSent{err}
+	}
+	if hasCreemRefundNotice(current) {
+		return "", infraerrors.Conflict("REFUND_UNCONFIRMED", "the merchant has already reported this refund")
 	}
 	c := s.creemClient()
 	if c.mode != o.ProviderSnapshot["mode"] {
@@ -214,7 +228,11 @@ func (s *PaymentService) finishTextRefund(ctx context.Context, o *dbent.PaymentO
 	if current.Status != OrderStatusRefundRequested && current.Status != OrderStatusRefunding && current.Status != OrderStatusRefundPending {
 		return nil, infraerrors.Conflict("REFUND_RECONCILIATION_REQUIRED", "refund requires an original order hold")
 	}
-	if o.RefundRequestedAt == nil || current.RefundRequestedAt == nil || !current.RefundRequestedAt.Equal(*o.RefundRequestedAt) {
+	if hasCreemRefundNotice(current) && hasCreemRefundNotice(o) {
+		if current.ProviderSnapshot["refunded_transaction"] != o.ProviderSnapshot["refunded_transaction"] {
+			return nil, infraerrors.Conflict("REFUND_MISMATCH", "merchant transaction changed")
+		}
+	} else if o.RefundRequestedAt == nil || current.RefundRequestedAt == nil || !current.RefundRequestedAt.Equal(*o.RefundRequestedAt) {
 		return nil, infraerrors.Conflict("REFUND_ATTEMPT_CHANGED", "refund request changed")
 	}
 	return s.settleTextRefund(ctx, tx, current, success)
@@ -229,6 +247,15 @@ func lockTextRefundOrder(ctx context.Context, tx *dbent.Tx, uid, oid int64) (*db
 
 // The caller holds both the buyer and order locks and has validated the attempt.
 func (s *PaymentService) settleTextRefund(ctx context.Context, tx *dbent.Tx, o *dbent.PaymentOrder, success bool) (*RefundResult, error) {
+	if hasCreemRefundNotice(o) && !success {
+		return nil, infraerrors.Conflict("REFUND_UNCONFIRMED", "a successful merchant notice prevents releasing the hold")
+	}
+	if refundBeforeIssue(o) {
+		if err := tx.PaymentOrder.UpdateOneID(o.ID).SetStatus(OrderStatusRefunded).SetRefundAt(time.Now()).Exec(ctx); err != nil {
+			return nil, err
+		}
+		return &RefundResult{Success: true}, tx.Commit()
+	}
 	lot, err := readRefundLot(ctx, tx.Client(), o.ID)
 	if err != nil {
 		return nil, err
@@ -266,53 +293,185 @@ func (s *PaymentService) settleTextRefund(ctx context.Context, tx *dbent.Tx, o *
 	}
 	return result, nil
 }
+
+// A refund can precede the first local fulfillment. Keep its identity on the
+// original order so a later payment event cannot create a voucher for it.
+func hasCreemRefundNotice(o *dbent.PaymentOrder) bool {
+	return o.PaymentType == "creem" && o.ProviderSnapshot["refunded_transaction"] != nil
+}
+
+func refundBeforeIssue(o *dbent.PaymentOrder) bool {
+	return hasCreemRefundNotice(o) && o.ProviderSnapshot["refund_before_issue"] == true
+}
+
+func matchRefundedPayment(o *dbent.PaymentOrder, transaction, order string, cents int64) error {
+	if o.ProviderSnapshot["refunded_transaction"] != transaction || o.ProviderSnapshot["refunded_order"] != order ||
+		o.PayAmount != float64(cents)/100 {
+		return infraerrors.Conflict("REFUND_MISMATCH", "refund does not match the original payment")
+	}
+	return nil
+}
+
+func (s *PaymentService) creemRefundOrder(ctx context.Context, v textRefundEvent) (*dbent.PaymentOrder, error) {
+	q := s.entClient.PaymentOrder.Query().Where(paymentorder.OrderTypeEQ(TextVoucherOrder), paymentorder.PaymentTypeEQ("creem"))
+	switch {
+	case v.Checkout.Request != "":
+		q.Where(paymentorder.OutTradeNoEQ(v.Checkout.Request))
+	case v.Checkout.ID != "":
+		q.Where(paymentorder.PaymentTradeNoEQ(v.Checkout.ID))
+	default:
+		// Older events may only identify the transaction. Never guess by amount or buyer.
+		q.Where(func(sel *sqlbuilder.Selector) {
+			lots := sqlbuilder.Table("text_purchase_vouchers")
+			sel.Where(sqlbuilder.Or(
+				sqlbuilder.In(sel.C(paymentorder.FieldID), sqlbuilder.Select(lots.C("order_id")).From(lots).
+					Where(sqlbuilder.EQ(lots.C("transaction_id"), v.Transaction.ID))),
+				sqljson.ValueEQ(sel.C(paymentorder.FieldProviderSnapshot), v.Transaction.ID, sqljson.Path("refunded_transaction")),
+			))
+		})
+	}
+	o, err := q.Only(ctx)
+	if dbent.IsNotFound(err) || dbent.IsNotSingular(err) {
+		return nil, infraerrors.Conflict("REFUND_RECONCILIATION_REQUIRED", "refund cannot be linked to one original purchase")
+	}
+	if err != nil {
+		return nil, err
+	}
+	mode := s.creemClient().mode
+	if o.ProviderSnapshot["mode"] != mode || (v.Checkout.Mode != "" && v.Checkout.Mode != mode) ||
+		(v.Transaction.Mode != "" && v.Transaction.Mode != mode) || (v.Transaction.Type != "" && v.Transaction.Type != "payment") ||
+		(v.Checkout.ID != "" && o.PaymentTradeNo != "" && v.Checkout.ID != o.PaymentTradeNo) {
+		return nil, infraerrors.Conflict("REFUND_MISMATCH", "refund does not match checkout")
+	}
+	return o, nil
+}
+
 func (s *PaymentService) confirmTextRefundEvent(ctx context.Context, v textRefundEvent) error {
-	if v.ID == "" || v.Status != "succeeded" || v.Currency != "USD" || v.Transaction.ID == "" {
+	t := v.Transaction
+	if v.ID == "" || v.Status != "succeeded" || v.Currency != "USD" || v.Amount <= 0 || t.ID == "" || t.Order == "" {
 		return infraerrors.BadRequest("INVALID_REFUND", "invalid refund event")
 	}
-	rows, err := s.entClient.QueryContext(ctx, "SELECT order_id FROM text_purchase_vouchers WHERE transaction_id=$1", v.Transaction.ID)
+	o, err := s.creemRefundOrder(ctx, v)
 	if err != nil {
 		return err
 	}
-	var id int64
-	if !rows.Next() {
-		_ = rows.Close()
-		return infraerrors.NotFound("ORDER_NOT_FOUND", "refund order not found")
+	refund := textRefundLot{txID: t.ID, merchantOrder: t.Order, cents: v.Amount}
+	if !refund.matchesRefund(t) && !refund.matchesUnrefunded(t) {
+		return infraerrors.Conflict("REFUND_MISMATCH", "expected a full refund of the original payment")
 	}
-	err = rows.Scan(&id)
-	_ = rows.Close()
-	if err != nil {
-		return err
-	}
-	o, err := s.entClient.PaymentOrder.Get(ctx, id)
-	if err != nil {
-		return err
-	}
-	lot, err := readRefundLot(ctx, s.entClient, id)
-	if err != nil {
-		return err
-	}
-	if o.PaymentType != "creem" || o.ProviderSnapshot["mode"] != s.creemClient().mode || v.Amount != lot.cents {
-		return infraerrors.Conflict("REFUND_MISMATCH", "refund does not match transaction")
-	}
-	transaction := v.Transaction
-	// A succeeded refund may embed the payment snapshot taken before the refund.
-	// Verify the current original transaction before releasing the refund hold.
-	if lot.matchesUnrefunded(transaction) {
-		if o.Status == OrderStatusRefunded {
-			return nil
+	checkoutID := o.PaymentTradeNo
+	var paid *textPaidOrder
+	if o.PaidAt == nil && !refundBeforeIssue(o) {
+		if checkoutID == "" {
+			checkoutID = v.Checkout.ID
 		}
-		transaction, err = s.textRefundTransaction(ctx, o, lot)
-		if err != nil {
-			return err
+		if checkoutID == "" || o.ProviderSnapshot["checkout_phase"] == "ready" {
+			return infraerrors.Conflict("REFUND_RECONCILIATION_REQUIRED", "missing original checkout")
+		}
+		paid = v.Order
+		if paid != nil && (!paid.matchesCreemPayment(o, checkoutID, s.creemClient().mode) ||
+			!refund.matchesOrder(paid)) {
+			return infraerrors.Conflict("REFUND_MISMATCH", "refund does not match the purchased product")
+		}
+		// The full charge can include tax. Only the verified checkout can
+		// confirm the difference; the two signed references allow a hold first.
+		if paid == nil && (v.Checkout.Request != o.OutTradeNo || v.Checkout.ID != o.PaymentTradeNo || v.Amount < int64(o.Amount*100)) {
+			return infraerrors.Conflict("REFUND_RECONCILIATION_REQUIRED", "missing a verified checkout and order reference")
 		}
 	}
-	if !lot.matchesRefund(transaction) {
-		return infraerrors.Conflict("REFUND_MISMATCH", "refund does not match transaction")
+	// A signed success can still contain a pre-refund transaction snapshot.
+	// Block issuance and redemption before the merchant read can fail or return stale data.
+	pending, err := s.holdCreemRefund(ctx, o, checkoutID, paid, refund)
+	if err != nil || pending.Status == OrderStatusRefunded {
+		return err
 	}
-	_, err = s.finishTextRefund(ctx, o, true)
-	return err
+	if refund.matchesRefund(t) && pending.PaidAt != nil {
+		_, err = s.finishTextRefund(ctx, pending, true)
+		return err
+	}
+	result, err := s.queryTextRefund(ctx, pending)
+	if err != nil {
+		return err
+	}
+	if !result.Success {
+		return infraerrors.Conflict("REFUND_UNCONFIRMED", "awaiting confirmation of the full refund")
+	}
+	return nil
 }
+
+// Recheck under the buyer and order locks because issuance or redemption
+// may have completed since the notice was matched to the purchase.
+func (s *PaymentService) holdCreemRefund(ctx context.Context, original *dbent.PaymentOrder, checkoutID string, paid *textPaidOrder, refund textRefundLot) (*dbent.PaymentOrder, error) {
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	o, err := lockTextRefundOrder(ctx, tx, original.UserID, original.ID)
+	if err != nil {
+		return nil, err
+	}
+	if o.OrderType != TextVoucherOrder || o.PaymentType != "creem" || o.ProviderSnapshot["mode"] != original.ProviderSnapshot["mode"] ||
+		o.OutTradeNo != original.OutTradeNo || (o.PaymentTradeNo != "" && o.PaymentTradeNo != checkoutID) {
+		return nil, infraerrors.Conflict("REFUND_MISMATCH", "order changed during refund verification")
+	}
+	if hasCreemRefundNotice(o) {
+		return o, matchRefundedPayment(o, refund.txID, refund.merchantOrder, refund.cents)
+	}
+	update := tx.PaymentOrder.UpdateOneID(o.ID)
+	if o.PaidAt == nil {
+		if o.Amount != original.Amount || o.ProviderSnapshot["product"] != original.ProviderSnapshot["product"] ||
+			o.ProviderSnapshot["checkout_phase"] == "ready" ||
+			(o.Status != OrderStatusPending && o.Status != OrderStatusExpired && o.Status != OrderStatusCancelled) {
+			return nil, infraerrors.Conflict("REFUND_MISMATCH", "order cannot accept this refund")
+		}
+		o.ProviderSnapshot["refund_before_issue"] = true
+		if paid != nil {
+			update.SetPaidAt(paid.UpdatedAt)
+		}
+		update.SetPaymentTradeNo(checkoutID).SetPayAmount(float64(refund.cents) / 100).
+			ClearPayURL().ClearCheckoutCiphertext()
+	} else {
+		lot, err := readRefundLot(ctx, tx.Client(), o.ID)
+		if err != nil {
+			return nil, err
+		}
+		if lot.txID != refund.txID || lot.merchantOrder != refund.merchantOrder || lot.cents != refund.cents {
+			return nil, infraerrors.Conflict("REFUND_MISMATCH", "refund does not match the issued voucher")
+		}
+		if o.Status == OrderStatusRefunded {
+			return o, nil
+		}
+		if lot.held {
+			if o.RefundRequestedAt == nil || (o.Status != OrderStatusRefundRequested && o.Status != OrderStatusRefunding && o.Status != OrderStatusRefundPending) {
+				return nil, infraerrors.Conflict("REFUND_RECONCILIATION_REQUIRED", "refund hold requires review")
+			}
+		} else {
+			if lot.redeemed.Valid || lot.spent != 0 || (o.Status != OrderStatusCompleted && o.Status != OrderStatusRefundFailed) {
+				return nil, infraerrors.Conflict("REFUND_RECONCILIATION_REQUIRED", "refund requires review of the original purchase")
+			}
+			if _, err = tx.ExecContext(ctx, "UPDATE text_purchase_vouchers SET refund_hold=true WHERE order_id=$1", o.ID); err != nil {
+				return nil, err
+			}
+		}
+	}
+	o.ProviderSnapshot["refunded_transaction"] = refund.txID
+	o.ProviderSnapshot["refunded_order"] = refund.merchantOrder
+	pending, err := update.SetProviderSnapshot(o.ProviderSnapshot).SetStatus(OrderStatusRefundPending).SetRefundAmount(o.Amount).Save(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return pending, nil
+}
+
+func (lot textRefundLot) matchesOrder(o *textPaidOrder) bool {
+	return o != nil && o.Transaction == lot.txID && o.ID == lot.merchantOrder && o.Paid == lot.cents &&
+		!o.UpdatedAt.IsZero() && !o.UpdatedAt.After(time.Now())
+}
+
 func (lot textRefundLot) matchesRefund(t creemTransaction) bool {
 	return t.ID == lot.txID && t.Order == lot.merchantOrder && t.Currency == "USD" && t.Status == "refunded" && t.Refunded == lot.cents && t.Paid == lot.cents
 }
@@ -323,18 +482,44 @@ func (s *PaymentService) queryTextRefund(ctx context.Context, o *dbent.PaymentOr
 	if o.Status != OrderStatusRefundPending {
 		return nil, infraerrors.Conflict("INVALID_STATUS", "no pending refund")
 	}
-	lot, err := readRefundLot(ctx, s.entClient, o.ID)
-	if err != nil {
-		return nil, err
+	var lot textRefundLot
+	if refundBeforeIssue(o) {
+		lot.txID, _ = o.ProviderSnapshot["refunded_transaction"].(string)
+		lot.merchantOrder, _ = o.ProviderSnapshot["refunded_order"].(string)
+		lot.cents = int64(math.Round(o.PayAmount * 100))
+		if o.PaidAt == nil {
+			// A notice with only the two original references can block issuance,
+			// but settlement still requires the matching checkout and transaction.
+			paid, err := s.completedCreemOrder(ctx, o, o.PaymentTradeNo)
+			if err != nil {
+				return nil, err
+			}
+			if !lot.matchesOrder(paid) {
+				return nil, infraerrors.Conflict("REFUND_MISMATCH", "refund does not match the original checkout")
+			}
+			if _, err = s.entClient.PaymentOrder.Update().Where(paymentorder.ID(o.ID), paymentorder.StatusEQ(OrderStatusRefundPending),
+				paymentorder.PaymentTradeNoEQ(o.PaymentTradeNo), paymentorder.PaidAtIsNil()).SetPaidAt(paid.UpdatedAt).Save(ctx); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		var err error
+		lot, err = readRefundLot(ctx, s.entClient, o.ID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	t, err := s.textRefundTransaction(ctx, o, lot)
 	if err != nil {
 		return nil, err
 	}
+	if hasCreemRefundNotice(o) && (t.Mode != o.ProviderSnapshot["mode"] || t.Type != "payment") {
+		return nil, infraerrors.Conflict("REFUND_MISMATCH", "transaction does not match merchant environment")
+	}
 	if lot.matchesRefund(t) {
 		return s.finishTextRefund(ctx, o, true)
 	}
-	if lot.matchesUnrefunded(t) {
+	if !hasCreemRefundNotice(o) && lot.matchesUnrefunded(t) {
 		return &RefundResult{Warning: "merchant_confirmation_required", TransactionID: lot.txID, RequestedAt: o.RefundRequestedAt}, nil
 	}
 	return &RefundResult{Warning: "pending"}, nil

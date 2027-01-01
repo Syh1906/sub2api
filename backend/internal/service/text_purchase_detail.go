@@ -32,6 +32,13 @@ func (s *PaymentService) TextVoucherSummaries(ctx context.Context, orders []*dbe
 		if o == nil || o.OrderType != TextVoucherOrder {
 			continue
 		}
+		if refundBeforeIssue(o) {
+			details[o.ID] = &TextVoucherDetail{
+				Reason:                   "refund",
+				RefundRequiresUnredeemed: o.PaidAt != nil && s.textRefundRequiresUnredeemed(*o.PaidAt),
+			}
+			continue
+		}
 		if o.PaidAt == nil {
 			details[o.ID] = &TextVoucherDetail{Reason: "unpaid"}
 			continue

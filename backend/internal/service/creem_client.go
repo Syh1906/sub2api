@@ -134,6 +134,12 @@ func (c *creemClient) call(ctx context.Context, method, path string, input, outp
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
+		// Transport errors include the URL. Keep merchant references out of logs.
+		if requestErr, ok := err.(*url.Error); ok {
+			safe := *requestErr
+			safe.URL, _, _ = strings.Cut(requestErr.URL, "?")
+			err = &safe
+		}
 		return fmt.Errorf("creem request did not complete: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()

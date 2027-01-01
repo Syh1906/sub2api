@@ -144,7 +144,13 @@ func (s *PaymentService) HandleCreemEvent(ctx context.Context, raw []byte, signa
 			v.Product.Billing != "onetime" || v.Product.Price != v.Order.Amount || v.Product.Currency != "USD" {
 			return infraerrors.Conflict("PAYMENT_MISMATCH", "checkout does not match the purchased product")
 		}
-		return s.deliverCreemPayment(ctx, v.Request, v.ID, v.Order)
+		o, err := s.entClient.PaymentOrder.Query().
+			Where(paymentorder.OutTradeNoEQ(v.Request), paymentorder.OrderTypeEQ(TextVoucherOrder)).
+			Only(ctx)
+		if err != nil {
+			return err
+		}
+		return s.deliverCreemPayment(ctx, o, v.ID, v.Order)
 	case "refund.created":
 		var v textRefundEvent
 		if err := json.Unmarshal(event.Object, &v); err != nil {
@@ -156,24 +162,50 @@ func (s *PaymentService) HandleCreemEvent(ctx context.Context, raw []byte, signa
 	}
 }
 
-func (s *PaymentService) deliverCreemPayment(ctx context.Context, trade, checkoutID string, ord textPaidOrder) error {
-	tx, err := s.entClient.Tx(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	o, err := tx.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(trade), paymentorder.OrderTypeEQ(TextVoucherOrder)).ForUpdate().Only(ctx)
-	if err != nil {
-		return err
-	}
+func (ord textPaidOrder) matchesCreemPayment(o *dbent.PaymentOrder, checkoutID, mode string) bool {
 	base := int64(o.Amount * 100)
 	product, _ := o.ProviderSnapshot["product"].(string)
 	correctAmount := ord.Amount == base && ord.Subtotal == base && ord.Discount == 0 && ord.Tax >= 0 &&
 		ord.Paid == ord.Due && (ord.Paid == base || ord.Paid == base+ord.Tax)
 	paid := ord.Type == "onetime" && ord.Status == "paid" && ord.Product == product && ord.Currency == "USD" && ord.ID != "" && ord.Transaction != ""
 	checkoutMatches := checkoutID != "" && (o.PaymentTradeNo == "" || o.PaymentTradeNo == checkoutID)
-	if o.PaymentType != "creem" || product == "" || !correctAmount || !paid || !checkoutMatches || o.ProviderSnapshot["mode"] != s.creemClient().mode {
+	return o.PaymentType == "creem" && product != "" && correctAmount && paid && checkoutMatches &&
+		o.ProviderSnapshot["mode"] == mode && (ord.Mode == "" || ord.Mode == mode)
+}
+
+func (s *PaymentService) deliverCreemPayment(ctx context.Context, original *dbent.PaymentOrder, checkoutID string, ord textPaidOrder) error {
+	mode := s.creemClient().mode
+	if !ord.matchesCreemPayment(original, checkoutID, mode) {
 		return infraerrors.Conflict("PAYMENT_MISMATCH", "checkout does not match the purchased product")
+	}
+	// Both a signed event and a checkout can still report "paid" after a refund.
+	// Check the current transaction before first issuance, outside the order lock.
+	if original.PaidAt == nil && !refundBeforeIssue(original) {
+		lot := textRefundLot{txID: ord.Transaction, merchantOrder: ord.ID, cents: ord.Paid}
+		transaction, err := s.textRefundTransaction(ctx, original, lot)
+		if err != nil {
+			return err
+		}
+		if transaction.Mode != mode || transaction.Type != "payment" || !lot.matchesUnrefunded(transaction) {
+			return infraerrors.Conflict("PAYMENT_MISMATCH", "transaction does not match the paid order")
+		}
+	}
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	o, err := tx.PaymentOrder.Query().
+		Where(paymentorder.IDEQ(original.ID), paymentorder.OutTradeNoEQ(original.OutTradeNo), paymentorder.OrderTypeEQ(TextVoucherOrder)).
+		ForUpdate().Only(ctx)
+	if err != nil {
+		return err
+	}
+	if !ord.matchesCreemPayment(o, checkoutID, mode) || (original.PaidAt != nil && o.PaidAt == nil) {
+		return infraerrors.Conflict("PAYMENT_MISMATCH", "order changed during payment verification")
+	}
+	if refundBeforeIssue(o) {
+		return matchRefundedPayment(o, ord.Transaction, ord.ID, ord.Paid)
 	}
 	return issueTextVoucher(ctx, tx, o, checkoutID, ord)
 }

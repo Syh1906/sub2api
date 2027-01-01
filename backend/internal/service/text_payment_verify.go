@@ -31,32 +31,27 @@ func (s *PaymentService) verifyTextPayment(ctx context.Context, o *dbent.Payment
 		if o.PaymentTradeNo == "" {
 			return infraerrors.Conflict("CHECKOUT_UNCONFIRMED", "missing original checkout ID")
 		}
-		remote, err := s.readOriginalTextCheckout(ctx, o, o.PaymentTradeNo)
-		if err != nil {
+		ord, err := s.completedCreemOrder(ctx, o, o.PaymentTradeNo)
+		if err != nil || ord == nil {
 			return err
 		}
-		if remote.Status != "completed" {
-			return nil
-		}
-		var ord textPaidOrder
-		if err := json.Unmarshal(remote.Order, &ord); err != nil {
-			return err
-		}
-		if remote.Mode != o.ProviderSnapshot["mode"] || ord.Mode != remote.Mode || ord.ID == "" ||
-			ord.Transaction == "" || ord.Status != "paid" || ord.Product != o.ProviderSnapshot["product"] {
-			return infraerrors.Conflict("PAYMENT_MISMATCH", "invalid paid checkout")
-		}
-		// Checkout data alone cannot rule out a refund after payment.
-		lot := textRefundLot{txID: ord.Transaction, merchantOrder: ord.ID, cents: ord.Paid}
-		transaction, err := s.textRefundTransaction(ctx, o, lot)
-		if err != nil {
-			return err
-		}
-		if transaction.Mode != remote.Mode || transaction.Type != "payment" || !lot.matchesUnrefunded(transaction) {
-			return infraerrors.Conflict("PAYMENT_MISMATCH", "transaction does not match the paid order")
-		}
-		return s.deliverCreemPayment(ctx, o.OutTradeNo, remote.ID, ord)
+		return s.deliverCreemPayment(ctx, o, o.PaymentTradeNo, *ord)
 	default:
 		return infraerrors.Conflict("CHECKOUT_UNAVAILABLE", "unsupported voucher payment channel")
 	}
+}
+
+func (s *PaymentService) completedCreemOrder(ctx context.Context, o *dbent.PaymentOrder, checkoutID string) (*textPaidOrder, error) {
+	remote, err := s.readOriginalTextCheckout(ctx, o, checkoutID)
+	if err != nil || remote.Status != "completed" {
+		return nil, err
+	}
+	var ord textPaidOrder
+	if err := json.Unmarshal(remote.Order, &ord); err != nil {
+		return nil, err
+	}
+	if remote.Mode != o.ProviderSnapshot["mode"] || ord.Mode != remote.Mode || !ord.matchesCreemPayment(o, checkoutID, remote.Mode) {
+		return nil, infraerrors.Conflict("PAYMENT_MISMATCH", "invalid paid checkout")
+	}
+	return &ord, nil
 }
