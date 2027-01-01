@@ -74,7 +74,52 @@ test('原单美分与收款通知美元只换算一次，保留原付款时间',
   await assert.rejects(confirm(client, config, event), Rejected)
 })
 
-test('仅接受同一交易确认的整单退款', async () => {
+test('迟到的付款通知保留原交易的全退状态，部分退款不作为付款转交', async () => {
+  const { client, payment, event } = fixture()
+  payment.refunds.push({ id: 'ref', status: 'succeeded' })
+  payment.refundedAmount = money(500)
+  await assert.rejects(confirm(client, config, event), Rejected)
+  payment.refundedAmount = money(1000)
+  payment.isFullyRefunded = true
+  const result = await confirm(client, config, event)
+  assert.equal(result.event, 'order.completed')
+  assert.equal(result.payment, payment.id)
+  assert.equal(result.refunded, result.paid)
+})
+
+test('新账户服务先取已验签的退款凭据，商户查询不阻塞冻结', async () => {
+  const { event, data } = fixture()
+  event.eventType = 'refund.succeeded'
+  event.eventId = 'ref'
+  data.refundStatus = 'succeeded'
+  // 不传商户客户端；原交易查询只能发生在账户服务保存冻结之后。
+  const read = () => confirm(null, config, event, { holdRefund: true })
+  assert.deepEqual(await read(), {
+    event: 'refund.succeeded', refundID: 'ref', store: 'shop', mode: 'test',
+    trade: 'trade', buyer: '42', order: 'ord', payment: 'pay', noticeCents: undefined,
+  })
+  data.originalChargedAmount = '10.50'
+  assert.equal((await read()).noticeCents, 1050)
+  data.refundedAmount = '10'
+  await assert.rejects(read(), Rejected)
+  data.refundedAmount = '10.50'
+  assert.equal((await read()).noticeCents, 1050)
+  delete data.originalChargedAmount
+  assert.equal((await read()).noticeCents, 1050)
+  for (const [key, value] of Object.entries({
+    currency: 'EUR', orderId: '', merchantProvidedBuyerIdentity: '', paymentId: '',
+    orderMerchantExternalId: '', refundStatus: 'failed', refundedAmount: '0',
+  })) {
+    const saved = data[key]
+    data[key] = value
+    await assert.rejects(read(), Rejected)
+    data[key] = saved
+  }
+  event.eventId = ''
+  await assert.rejects(read(), Rejected)
+})
+
+test('旧账户服务仍只接收同一交易确认的整单退款', async () => {
   const { client, payment, event, data } = fixture()
   event.eventType = 'refund.succeeded'
   event.eventId = 'ref'
@@ -190,7 +235,7 @@ for (const [mode, host, other] of [
   ['test', 'checkout-sandbox.waffo.ai', 'checkout.waffo.ai'],
   ['prod', 'checkout.waffo.ai', 'checkout-sandbox.waffo.ai'],
 ]) {
-  test(mode + ' 创建和续签只接受当前环境的收银域名及旧域名', async () => {
+  test(mode + ' 创建和续签按 Waffo 官方域名边界校验，拒绝跨环境链接', async () => {
     const active = { ...config, mode }
     const params = { store:'shop', mode, buyer:'42', trade:'trade', tier:10, product:'one', expires:900 }
     const item = { id:'one', status:'active', hasProdVersion:true, prices:[{currency:'USD', priceInfo:{amount:'10.00'}}] }
@@ -200,19 +245,22 @@ for (const [mode, host, other] of [
       checkout:{authenticated:{create:async()=>({sessionId:'session', checkoutUrl, expiresAt:'later', tokenExpiresAt:'soon'})}},
       auth:{issueSessionToken:async()=>{issued++; return {token:'next', expiresAt:'later'}}},
     }
-    for (const origin of ['https://' + host, 'https://pancake.waffo.ai']) {
+    const origins = ['https://' + host, 'https://pancake.waffo.ai', 'https://waffo.ai',
+      'https://waffo.com', 'https://region.pay.waffo.com']
+    for (const origin of origins) {
       const url = origin + '/pay?session=first'
       checkoutUrl = url + '#token=fixture'
       assert.equal((await checkout(client, active, params)).url, checkoutUrl)
       assert.equal((await renew(client, active, {...params, url})).url, url + '#token=next')
     }
     for (const origin of ['https://' + other, 'http://' + host, 'https://' + host + ':8443',
-      'https://' + host + '.invalid', 'https://user@' + host, 'blob:https://' + host]) {
+      'https://' + host + '.invalid', 'https://notwaffo.ai', 'https://waffo.com.invalid',
+      'https://user@' + host, 'blob:https://' + host]) {
       checkoutUrl = origin + '/pay#token=fixture'
       await assert.rejects(checkout(client, active, params), Rejected)
       await assert.rejects(renew(client, active, {...params, url:checkoutUrl}), Rejected)
     }
-    assert.equal(issued, 2)
+    assert.equal(issued, origins.length)
   })
 }
 

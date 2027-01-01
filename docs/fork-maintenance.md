@@ -21,13 +21,16 @@
 
 登录客户可将本人订单的 `out_trade_no` 提交到 `POST /api/v1/payment/orders/verify`。[核单服务](../backend/internal/service/text_payment_verify.go)按待付款或已过期的原单查询商户。过期后只核实原交易，不恢复收银台或创建新交易。未向商户发起结账、付款未确认或交易信息不符时不发码。公开查询接口不触发核实。
 
-- Creem 使用已保存的收银台编号核对原请求、商品和付款订单。主动核实和签名付款通知在首次发码前都会查询最新交易。已退款、部分退款或查单失败时不发码。
-- 收到 [Creem 全额退款通知](../backend/internal/service/text_purchase_refund.go)并匹配原单后，服务暂停发码或冻结已发未兑的码。商户交易仍显示已付款或查询中断时，保留待核实状态，允许通知重投或管理员按原交易核账。确认全退后，未兑换的码失效。没有站内退款申请且已经兑换的订单需人工核对，不自动扣减余额。
-- Waffo 需要同步更新 [SDK 服务](../deploy/waffo/server.mjs)。按店铺和外部单号查询，只接受唯一订单的一笔成功付款，并校验环境、买家、商品、美元实付与退款状态。
-- [Waffo 收银链接](../deploy/waffo/merchant.mjs)创建和续签时按环境校验 HTTPS 地址。测试环境接受 `checkout-sandbox.waffo.ai`，正式环境接受 `checkout.waffo.ai`，两者兼容旧域名 `pancake.waffo.ai`。跨环境地址在续签前即被拒绝。
+- Creem 使用已保存的收银台编号核对原请求、商品和付款订单。主动核实和签名付款通知在首次发码前都会查询最新交易。
+- Waffo 需配套更新[账户服务](../backend/internal/service/waffo.go)和 [SDK 服务](../deploy/waffo/server.mjs)（`@waffo/pancake-ts` 0.30.0）。按店铺和外部单号查询，只接受唯一订单的一笔成功付款，并校验环境、买家、商品、美元实付与退款状态。
+- [Waffo 收银链接](../deploy/waffo/merchant.mjs)沿用渠道返回的地址。按[官方迁移指南](https://docs.waffo.ai/checkout/domain-migration)，创建和续签只接受 `waffo.ai`、`waffo.com` 及其子域的 HTTPS 地址。测试环境拒绝正式入口 `checkout.waffo.ai`，正式环境拒绝测试入口 `checkout-sandbox.waffo.ai`。旧会话仍在原域名续签。
 - 核实成功与签名通知共用[发码事务](../backend/internal/service/text_purchase.go)。重复核实和通知重投不会多发码。购买者从 `GET /api/v1/payment/orders/:id` 读取可用的兑换码，主动兑换成功后才增加余额。
 
-无需数据库迁移。[PostgreSQL 集成测试](../backend/internal/payment/integration/text_purchase_postgres_test.go)和 [Waffo SDK 测试](../deploy/waffo/merchant.test.mjs)使用模拟商户，覆盖未付款、金额不符、重复核实、通知与查询并发及重复兑换。Creem 回归用例还覆盖退款后付款通知迟到、查单中断、含税全退，以及站内已申请退款时收到退款通知。
+**退款与付款通知乱序。** 两家渠道的全退成功通知通过验签并匹配原单后，[先暂停发码或冻结已发未兑的码](../backend/internal/service/text_purchase_refund.go)。商户仍显示已付款或查询中断时保留冻结，等待通知重投或管理员核账。Waffo 还要核对该笔退款的 ID 和成功状态。确认全退后，原单记为已退款，未兑换的码失效。已兑换且没有站内退款申请的订单转人工核对，不自动扣减余额。
+
+**漏收退款通知。** 在首次发码前，若主动核实或付款通知查到同一笔交易已全额退款，直接结清原单，不发码。例如商品定价 10 美元、含税实付 10.50 美元，退 10 美元不算全退。部分退款、金额冲突或查询失败均不能据此发码或结清。
+
+无需数据库迁移。先更新 Waffo 适配器，再更新账户服务。旧账户服务仍按原方式请求完整交易；两端都更新后才支持查单前冻结。[PostgreSQL 集成测试](../backend/internal/payment/integration/text_purchase_postgres_test.go)和 [SDK 测试](../deploy/waffo/merchant.test.mjs)使用模拟商户，覆盖未付款、交易不符、重复核实及兑换、退款先到、查单滞后或中断、漏收退款通知、付款通知与查询并发，以及未兑换原码失效。
 
 在两家商户的测试环境中，已验证新建收银链接、签名通知及漏通知后按原单核实。Waffo 截止前已付款的订单在本站过期后仍可核实发码，Creem 全额退款通知先到时未发码。Waffo 链接续签和正式域名校验仅做了自动化测试，未使用正式交易。
 

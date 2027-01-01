@@ -30,7 +30,7 @@ async function handle(req) {
   const raw = Buffer.concat(chunks).toString('utf8')
   if (req.url === '/verify') {
     const event = authenticate(config, raw, req.headers['x-waffo-signature'])
-    return confirm(client, config, event)
+    return confirm(client, config, event, { holdRefund: req.headers['x-waffo-refund-notice'] === '1' })
   }
   const input = JSON.parse(raw)
   if (req.url === '/checkout') return checkout(client, config, input)
