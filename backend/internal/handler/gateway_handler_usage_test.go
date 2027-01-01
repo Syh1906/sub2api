@@ -88,6 +88,8 @@ func TestGatewayUsageBalanceView(t *testing.T) {
 	expires := time.Now().Add(48 * time.Hour).UTC()
 	quota := &service.APIKey{ID: 3, Status: service.StatusAPIKeyActive, Quota: 10, QuotaUsed: 3, ExpiresAt: &expires, RateLimit5h: 2}
 	plan := &service.APIKey{ID: 4, Group: &service.Group{Name: "Weekly", SubscriptionType: service.SubscriptionTypeSubscription, WeeklyLimitUSD: &limit}}
+	noSubscription := &service.APIKey{ID: 6, Group: plan.Group}
+	rateOnly := &service.APIKey{ID: 7, Status: service.StatusAPIKeyActive, RateLimit5h: 2, ExpiresAt: &expires}
 	for _, tc := range []struct {
 		name, query string
 		key         *service.APIKey
@@ -97,6 +99,11 @@ func TestGatewayUsageBalanceView(t *testing.T) {
 		{"default", "", quota, 200, true},
 		{"unrecognized", "?view=other", quota, 200, true},
 		{"quota", "?view=balance", quota, 200, false},
+		{"default wallet", "", &service.APIKey{ID: 5}, 200, true},
+		{"default wallet error", "", &service.APIKey{ID: 5}, 500, true},
+		{"default rate only", "", rateOnly, 200, true},
+		{"rate only", "?view=balance", rateOnly, 200, false},
+		{"missing subscription", "?view=balance", noSubscription, 200, false},
 		{"wallet", "?view=balance", &service.APIKey{ID: 5}, 200, false},
 		{"wallet error", "?view=balance", &service.APIKey{ID: 5}, 500, false},
 		{"subscription", "?view=balance", plan, 200, false},
@@ -133,13 +140,26 @@ func TestGatewayUsageBalanceView(t *testing.T) {
 			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
 			for _, field := range []string{"usage", "daily_usage", "model_stats"} {
 				_, exists := body[field]
-				require.Equal(t, tc.stats, exists, field)
+				require.Equal(t, tc.stats && tc.status == 200, exists, field)
 			}
 			if tc.status != 200 {
 				require.NotContains(t, body, "balance")
 				return
 			}
+			if tc.stats {
+				require.NotContains(t, body, "balance_available")
+			} else {
+				require.Equal(t, tc.key != rateOnly && tc.key != noSubscription, body["balance_available"])
+			}
 			switch tc.key {
+			case rateOnly:
+				require.NotContains(t, body, "quota")
+				require.NotContains(t, body, "remaining")
+				require.Contains(t, body, "expires_at")
+				require.Len(t, body["rate_limits"], 1)
+			case noSubscription:
+				require.NotContains(t, body, "subscription")
+				require.NotContains(t, body, "remaining")
 			case quota:
 				require.Equal(t, 7.0, body["remaining"])
 				require.Equal(t, 3.0, body["quota"].(map[string]any)["used"])

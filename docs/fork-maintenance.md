@@ -23,7 +23,9 @@
 
 [网关](../backend/internal/handler/gateway_handler.go)在余额视图中跳过用量汇总、每日趋势和模型统计，响应省略 `usage`、`daily_usage` 和 `model_stats`。需要累计消费时请使用完整视图。钱包的 `balance` 和 `remaining` 来自[用户服务](../backend/internal/service/user_service.go)对[当前余额](../backend/internal/repository/user_repo.go)的实时查询，读取失败返回 HTTP 500。Key 额度、速率窗口、订阅限额和到期时间按原规则返回。仅设置速率限制的 Key 没有总额度，缺少订阅信息时也不会推算余量。
 
-同步上游时用[接口测试](../backend/internal/handler/gateway_handler_usage_test.go)核对两种视图的统计调用、鉴权、失败响应和额度字段，用[余额查询测试](../backend/internal/repository/user_repo_balance_test.go)核对零余额、余额变更和已删除用户。此项无需数据库迁移。
+轻量视图用 `balance_available` 区分有无可用金额。若为 `false`，客户端应显示未提供余额，清除先前的金额，仍可展示速率窗口和到期时间。余量为零时该字段仍为 `true`。旧服务和完整视图可能没有该字段，请按原有余额字段判断。
+
+基础实现见 `bdc5a700b`，无需数据库迁移。[接口测试](../backend/internal/handler/gateway_handler_usage_test.go)已验证两种视图的统计调用、缺少鉴权信息、钱包读取失败、额度和缺少订阅等情况。[余额查询测试](../backend/internal/repository/user_repo_balance_test.go)已在 SQLite 验证零余额、余额变更和已删除用户。上述测试使用合成数据，未测生产负载。
 
 ## 积分订单主动核实付款（未发布）
 

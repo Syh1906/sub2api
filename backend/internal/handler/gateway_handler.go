@@ -1854,17 +1854,7 @@ func (h *GatewayHandler) usageQuotaLimited(c *gin.Context, ctx context.Context, 
 		resp["days_until_expiry"] = apiKey.GetDaysUntilExpiry()
 	}
 
-	if usageData != nil {
-		resp["usage"] = usageData
-	}
-	if dailyUsage != nil {
-		resp["daily_usage"] = dailyUsage
-	}
-	if modelStats != nil {
-		resp["model_stats"] = modelStats
-	}
-
-	c.JSON(http.StatusOK, resp)
+	writeUsageResponse(c, resp, usageData, dailyUsage, modelStats)
 }
 
 // usageUnrestricted 处理 unrestricted 模式的响应（向后兼容）
@@ -1895,16 +1885,7 @@ func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, 
 			}
 		}
 
-		if usageData != nil {
-			resp["usage"] = usageData
-		}
-		if dailyUsage != nil {
-			resp["daily_usage"] = dailyUsage
-		}
-		if modelStats != nil {
-			resp["model_stats"] = modelStats
-		}
-		c.JSON(http.StatusOK, resp)
+		writeUsageResponse(c, resp, usageData, dailyUsage, modelStats)
 		return
 	}
 
@@ -1922,6 +1903,15 @@ func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, 
 		"remaining": balance,
 		"unit":      "USD",
 		"balance":   balance,
+	}
+	writeUsageResponse(c, resp, usageData, dailyUsage, modelStats)
+}
+
+func writeUsageResponse(c *gin.Context, resp gin.H, usageData gin.H, dailyUsage, modelStats any) {
+	if c.Query("view") == "balance" {
+		// 仅限速或缺少订阅信息时没有总余量，不能用零代替。
+		_, available := resp["remaining"]
+		resp["balance_available"] = available
 	}
 	if usageData != nil {
 		resp["usage"] = usageData
