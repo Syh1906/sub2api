@@ -17,6 +17,14 @@
 
 本次只完成源码与Git历史同步，未构建、发布或部署，也未执行数据库迁移。同步内容含上游新增迁移源码，运行环境升级前仍需按实际版本验证迁移、接口和数据保留，不能把同步成功等同于业务验收。
 
+## 只查余额和额度（未发布）
+
+只需余额时，客户端可用当前 API Key 请求 `GET /v1/usage?view=balance`。接口沿用原有鉴权和 `days` 校验。省略 `view` 或使用其他值时仍返回完整视图。旧版服务可能忽略参数并返回完整结果，客户端可直接读取其中的余额字段。
+
+[网关](../backend/internal/handler/gateway_handler.go)在余额视图中跳过用量汇总、每日趋势和模型统计，响应省略 `usage`、`daily_usage` 和 `model_stats`。需要累计消费时请使用完整视图。钱包的 `balance` 和 `remaining` 来自[用户服务](../backend/internal/service/user_service.go)对[当前余额](../backend/internal/repository/user_repo.go)的实时查询，读取失败返回 HTTP 500。Key 额度、速率窗口、订阅限额和到期时间按原规则返回。仅设置速率限制的 Key 没有总额度，缺少订阅信息时也不会推算余量。
+
+同步上游时用[接口测试](../backend/internal/handler/gateway_handler_usage_test.go)核对两种视图的统计调用、鉴权、失败响应和额度字段，用[余额查询测试](../backend/internal/repository/user_repo_balance_test.go)核对零余额、余额变更和已删除用户。此项无需数据库迁移。
+
 ## 积分订单主动核实付款（未发布）
 
 登录客户可将本人订单的 `out_trade_no` 提交到 `POST /api/v1/payment/orders/verify`。[核单服务](../backend/internal/service/text_payment_verify.go)按待付款或已过期的原单查询商户。过期后只核实原交易，不恢复收银台或创建新交易。未向商户发起结账、付款未确认或交易信息不符时不发码。公开查询接口不触发核实。

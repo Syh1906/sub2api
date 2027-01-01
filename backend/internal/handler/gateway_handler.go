@@ -1683,21 +1683,19 @@ func (h *GatewayHandler) Usage(c *gin.Context) {
 
 	ctx := c.Request.Context()
 
-	// 解析可选的日期范围参数（用于 model_stats 查询）
-	startTime, endTime := h.parseUsageDateRange(c)
 	days, ok := parseAPIKeyDailyUsageDays(c.DefaultQuery("days", ""))
 	if !ok {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Invalid days, allowed range is 1-90")
 		return
 	}
 
-	// Best-effort: 获取用量统计（按当前 API Key 过滤），失败不影响基础响应
-	usageData := h.buildUsageData(ctx, apiKey.ID)
-	dailyUsage := h.buildAPIKeyDailyUsage(c, subject.UserID, apiKey.ID, days)
-
-	// Best-effort: 获取模型统计
-	var modelStats any
-	if h.usageService != nil {
+	// 仅显式请求余额时跳过历史统计。完整视图的统计失败仍不影响基础响应。
+	var usageData gin.H
+	var dailyUsage, modelStats any
+	if c.Query("view") != "balance" && h.usageService != nil {
+		startTime, endTime := h.parseUsageDateRange(c)
+		usageData = h.buildUsageData(ctx, apiKey.ID)
+		dailyUsage = h.buildAPIKeyDailyUsage(c, subject.UserID, apiKey.ID, days)
 		if stats, err := h.usageService.GetAPIKeyModelStats(ctx, apiKey.ID, startTime, endTime); err == nil && len(stats) > 0 {
 			modelStats = stats
 		}
@@ -1736,9 +1734,6 @@ func (h *GatewayHandler) parseUsageDateRange(c *gin.Context) (time.Time, time.Ti
 
 // buildUsageData 构建 today/total 用量摘要
 func (h *GatewayHandler) buildUsageData(ctx context.Context, apiKeyID int64) gin.H {
-	if h.usageService == nil {
-		return nil
-	}
 	dashStats, err := h.usageService.GetAPIKeyDashboardStats(ctx, apiKeyID)
 	if err != nil || dashStats == nil {
 		return nil
@@ -1771,9 +1766,6 @@ func (h *GatewayHandler) buildUsageData(ctx context.Context, apiKeyID int64) gin
 }
 
 func (h *GatewayHandler) buildAPIKeyDailyUsage(c *gin.Context, userID, apiKeyID int64, days int) any {
-	if h.usageService == nil {
-		return nil
-	}
 	startTime, endTime := apiKeyDailyUsageRange(days, c.Query("timezone"))
 	stats, err := h.usageService.GetAPIKeyDailyUsage(c.Request.Context(), userID, apiKeyID, startTime, endTime)
 	if err != nil {
@@ -1917,7 +1909,7 @@ func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, 
 	}
 
 	// 余额模式
-	latestUser, err := h.userService.GetByID(ctx, subject.UserID)
+	balance, err := h.userService.GetWalletBalance(ctx, subject.UserID)
 	if err != nil {
 		h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to get user info")
 		return
@@ -1927,9 +1919,9 @@ func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, 
 		"mode":      "unrestricted",
 		"isValid":   true,
 		"planName":  "钱包余额",
-		"remaining": latestUser.Balance,
+		"remaining": balance,
 		"unit":      "USD",
-		"balance":   latestUser.Balance,
+		"balance":   balance,
 	}
 	if usageData != nil {
 		resp["usage"] = usageData

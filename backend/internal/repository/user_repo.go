@@ -176,6 +176,11 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 	return nil
 }
 
+func (r *userRepository) GetWalletBalance(ctx context.Context, id int64) (float64, error) {
+	balance, err := r.client.User.Query().Where(dbuser.IDEQ(id)).Select(dbuser.FieldBalance).Float64(ctx)
+	return balance, translatePersistenceError(err, service.ErrUserNotFound, nil)
+}
+
 func (r *userRepository) GetByID(ctx context.Context, id int64) (*service.User, error) {
 	m, err := r.client.User.Query().Where(dbuser.IDEQ(id)).Only(ctx)
 	if err != nil {

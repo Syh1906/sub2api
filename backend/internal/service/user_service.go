@@ -1043,6 +1043,21 @@ func (s *UserService) ChangePassword(ctx context.Context, userID int64, req Chan
 	return nil
 }
 
+// GetWalletBalance reads the current balance without loading profile data.
+func (s *UserService) GetWalletBalance(ctx context.Context, id int64) (float64, error) {
+	if reader, ok := s.userRepo.(interface {
+		GetWalletBalance(context.Context, int64) (float64, error)
+	}); ok {
+		return reader.GetWalletBalance(ctx, id)
+	}
+	// Keep repositories that only implement the full user lookup compatible.
+	user, err := s.userRepo.GetByID(ctx, id)
+	if err != nil {
+		return 0, fmt.Errorf("get user: %w", err)
+	}
+	return user.Balance, nil
+}
+
 // GetByID 根据ID获取用户（管理员功能）
 func (s *UserService) GetByID(ctx context.Context, id int64) (*User, error) {
 	user, err := s.userRepo.GetByID(ctx, id)
