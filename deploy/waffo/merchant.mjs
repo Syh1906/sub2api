@@ -79,20 +79,23 @@ export async function checkout(client, config, input) {
     productId: product, currency: 'USD', buyerIdentity: buyer, orderMerchantExternalId: trade,
     successUrl: success, expiresInSeconds: remaining, allowPromotionCodes: false,
   }, { idempotencyKey: trade })
-  const url = hostedURL(result.checkoutUrl)
+  const url = hostedURL(result.checkoutUrl, mode)
   requireMatch(result.sessionId && url.hash.startsWith('#token=') && result.expiresAt && result.tokenExpiresAt)
   return { id: result.sessionId, url: result.checkoutUrl, expiresAt: result.expiresAt, tokenExpiresAt: result.tokenExpiresAt }
 }
 
-function hostedURL(value) {
+function hostedURL(value, mode) {
+  requireMatch(mode === 'test' || mode === 'prod')
   const url = new URL(value)
-  requireMatch(url.origin === 'https://pancake.waffo.ai' && !url.username && !url.password)
+  const origin = mode === 'test' ? 'https://checkout-sandbox.waffo.ai' : 'https://checkout.waffo.ai'
+  requireMatch(url.protocol === 'https:' && !url.username && !url.password &&
+    (url.origin === origin || url.origin === 'https://pancake.waffo.ai'))
   return url
 }
 
 export async function renew(client, config, input) {
   requireMatch(input.store === config.store && input.mode === config.mode && input.buyer)
-  const url = hostedURL(input.url)
+  const url = hostedURL(input.url, config.mode)
   const session = await client.auth.issueSessionToken({ storeId: config.store, buyerIdentity: input.buyer })
   requireMatch(session.token && session.expiresAt)
   url.hash = 'token=' + session.token

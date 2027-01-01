@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { authenticate, catalog, checkout, confirm, lookup, Rejected } from './merchant.mjs'
+import { authenticate, catalog, checkout, confirm, lookup, renew, Rejected } from './merchant.mjs'
 
 const config = { store: 'shop', mode: 'test', products: { 10: 'one' } }
 const httpHook = { channel: 'http', events: ['order.completed'], testMode: true }
@@ -186,8 +186,37 @@ test('下单前重查商品，改价只停用对应档位，查价故障时不�
   assert.equal(sent,0)
 })
 
+for (const [mode, host, other] of [
+  ['test', 'checkout-sandbox.waffo.ai', 'checkout.waffo.ai'],
+  ['prod', 'checkout.waffo.ai', 'checkout-sandbox.waffo.ai'],
+]) {
+  test(mode + ' 创建和续签只接受当前环境的收银域名及旧域名', async () => {
+    const active = { ...config, mode }
+    const params = { store:'shop', mode, buyer:'42', trade:'trade', tier:10, product:'one', expires:900 }
+    const item = { id:'one', status:'active', hasProdVersion:true, prices:[{currency:'USD', priceInfo:{amount:'10.00'}}] }
+    let checkoutUrl, issued = 0
+    const client = {
+      graphql:{query:async()=>catalogData([item], [{ ...httpHook, testMode:mode === 'test' }])},
+      checkout:{authenticated:{create:async()=>({sessionId:'session', checkoutUrl, expiresAt:'later', tokenExpiresAt:'soon'})}},
+      auth:{issueSessionToken:async()=>{issued++; return {token:'next', expiresAt:'later'}}},
+    }
+    for (const origin of ['https://' + host, 'https://pancake.waffo.ai']) {
+      const url = origin + '/pay?session=first'
+      checkoutUrl = url + '#token=fixture'
+      assert.equal((await checkout(client, active, params)).url, checkoutUrl)
+      assert.equal((await renew(client, active, {...params, url})).url, url + '#token=next')
+    }
+    for (const origin of ['https://' + other, 'http://' + host, 'https://' + host + ':8443',
+      'https://' + host + '.invalid', 'https://user@' + host, 'blob:https://' + host]) {
+      checkoutUrl = origin + '/pay#token=fixture'
+      await assert.rejects(checkout(client, active, params), Rejected)
+      await assert.rejects(renew(client, active, {...params, url:checkoutUrl}), Rejected)
+    }
+    assert.equal(issued, 2)
+  })
+}
+
 test('只续签原买家的收银链接，不创建第二笔交易', async () => {
-  const {renew} = await import('./merchant.mjs')
   const input = {store:'shop',mode:'test',buyer:'42',url:'https://pancake.waffo.ai/pay?session=first'}
   const client = {auth:{issueSessionToken:async params=>{
     assert.deepEqual(params,{storeId:'shop',buyerIdentity:'42'})
