@@ -77,7 +77,8 @@ export async function checkout(client, config, input) {
   }
   const result = await client.checkout.authenticated.create({
     productId: product, currency: 'USD', buyerIdentity: buyer, orderMerchantExternalId: trade,
-    successUrl: success, expiresInSeconds: remaining, allowPromotionCodes: false,
+    // 新收银台最长 7 天。账户服务会采用返回的较早到期时间，不延长短订单。
+    successUrl: success, expiresInSeconds: Math.min(remaining, 604800), allowPromotionCodes: false,
   }, { idempotencyKey: trade })
   const url = hostedURL(result.checkoutUrl, mode)
   requireMatch(result.sessionId && url.hash.startsWith('#token=') && result.expiresAt && result.tokenExpiresAt)

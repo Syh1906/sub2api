@@ -196,6 +196,7 @@ test('未发布或面额不一致的商品不能在生产环境出售', async ()
 })
 
 test('结账绑定买家、商户单号和幂等键，拒绝店铺外商品', async () => {
+  let sentExpiry
   const params = { store:'shop', mode:'test', buyer:'42', trade:'trade', tier:10, product:'one', expires:900,
     success:'https://example.invalid/payment/result?local_order_id=4' }
   const item = { id:'one',status:'active',hasProdVersion:true,prices:[{currency:'USD',priceInfo:{amount:'10.00'}}] }
@@ -205,12 +206,17 @@ test('结账绑定买家、商户单号和幂等键，拒绝店铺外商品', as
     assert.equal(request.buyerIdentity,'42')
     assert.equal(options.idempotencyKey,'trade')
     assert.equal(request.allowPromotionCodes,false)
+    sentExpiry = request.expiresInSeconds
     return {sessionId:'session',checkoutUrl:'https://pancake.waffo.ai/pay#token=fixture',expiresAt:'2030-01-01T00:30:00Z',tokenExpiresAt:'2030-01-01T00:05:00Z'}
   }}} }
   const result = await checkout(client,config,params)
   assert.equal(result.id, 'session')
   assert.equal(result.tokenExpiresAt,'2030-01-01T00:05:00Z')
   assert.equal(result.expiresAt,'2030-01-01T00:30:00Z')
+  assert.ok(sentExpiry >= 60 && sentExpiry <= params.expires)
+  await checkout(client, config, { ...params, expires: 8 * 86400 })
+  assert.equal(sentExpiry, 604800)
+  await assert.rejects(checkout(client, config, { ...params, expires: 59 }), { name: 'NotDispatched' })
   await assert.rejects(checkout(client,config,{...params,product:'other'}),Rejected)
 })
 
