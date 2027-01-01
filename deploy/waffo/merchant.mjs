@@ -172,8 +172,10 @@ export async function confirm(client, config, event) {
   const tx = await transaction(client, config, data.orderId, data.paymentId)
   requireMatch(tx.trade === data.orderMerchantExternalId && tx.buyer === data.merchantProvidedBuyerIdentity)
   if (eventType === 'order.completed') {
+    // 全退后的旧付款通知交由账户服务核对原退款，不能丢弃退款金额或按新付款发码。
     requireMatch(data.paymentStatus === 'succeeded' && tx.status === 'completed' &&
-      (data.chargedAmount === undefined || tx.paid === cents(data.chargedAmount)) && tx.refunded === 0)
+      (data.chargedAmount === undefined || tx.paid === cents(data.chargedAmount)) &&
+      (tx.refunded === 0 || tx.refunded === tx.paid))
   } else {
     const status = eventType === 'refund.succeeded' ? 'succeeded' : 'failed'
     requireMatch(data.refundStatus === status && tx.refunds.some(r => r.id === event.eventId && r.status === status))

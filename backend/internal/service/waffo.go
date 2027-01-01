@@ -206,6 +206,10 @@ func (p waffoPayment) matches(o *dbent.PaymentOrder) bool {
 		p.Paid >= base && (p.Paid == base || p.Subtotal == base)
 }
 
+func (p waffoPayment) completedFor(o *dbent.PaymentOrder) bool {
+	return p.Status == "completed" && !p.PaidAt.Before(o.CreatedAt.Truncate(time.Second)) && !p.PaidAt.After(time.Now())
+}
+
 func (s *PaymentService) deliverWaffoPayment(ctx context.Context, trade string, p waffoPayment) error {
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
@@ -216,8 +220,16 @@ func (s *PaymentService) deliverWaffoPayment(ctx context.Context, trade string, 
 	if err != nil {
 		return err
 	}
-	if !p.matches(o) || p.Status != "completed" || !p.unrefunded() || p.PaidAt.Before(o.CreatedAt.Truncate(time.Second)) {
+	if !p.matches(o) || !p.completedFor(o) {
 		return infraerrors.Conflict("PAYMENT_MISMATCH", "Waffo payment does not match this order")
+	}
+	// An old order.completed may arrive with either a stale paid snapshot or
+	// the current full refund. Neither can re-open a refunded purchase.
+	if !p.unrefunded() && !(o.Status == OrderStatusRefunded && p.Refunded == p.Paid) {
+		return infraerrors.Conflict("PAYMENT_MISMATCH", "Waffo payment is not eligible for fulfillment")
+	}
+	if refundBeforeIssue(o) {
+		return matchRefundedPayment(o, p.Payment, p.Order, p.Paid)
 	}
 	return issueTextVoucher(ctx, tx, o, o.PaymentTradeNo, textPaidOrder{UpdatedAt: p.PaidAt, ID: p.Order, Transaction: p.Payment, Paid: p.Paid})
 }
@@ -247,6 +259,15 @@ func (s *PaymentService) HandleWaffoEvent(ctx context.Context, raw []byte, signa
 	if !p.matches(o) {
 		return mismatch
 	}
+	if p.Event == "refund.succeeded" {
+		if p.Refunded != p.Paid {
+			return mismatch
+		}
+		return s.confirmWaffoRefund(ctx, o, p)
+	}
+	if o.PaidAt == nil || refundBeforeIssue(o) {
+		return nil
+	}
 	lot, err := readRefundLot(ctx, s.entClient, o.ID)
 	if err != nil {
 		return err
@@ -254,19 +275,40 @@ func (s *PaymentService) HandleWaffoEvent(ctx context.Context, raw []byte, signa
 	if p.Payment != lot.txID || p.Order != lot.merchantOrder || p.Paid != lot.cents {
 		return mismatch
 	}
-	success := p.Event == "refund.succeeded"
-	if success && p.Refunded != lot.cents {
+	if o.RefundRequestedAt == nil || p.RefundCreatedAt.Before(*o.RefundRequestedAt) {
+		return nil
+	}
+	if !p.unrefunded() || (o.Status != OrderStatusRefundPending && o.Status != OrderStatusRefundFailed) {
 		return mismatch
 	}
-	if !success {
-		if o.RefundRequestedAt == nil || p.RefundCreatedAt.Before(*o.RefundRequestedAt) {
-			return nil
-		}
-		if !p.unrefunded() || (o.Status != OrderStatusRefundPending && o.Status != OrderStatusRefundFailed) {
-			return mismatch
-		}
+	_, err = s.finishTextRefund(ctx, o, false)
+	return err
+}
+
+// The SDK has already checked the signed notice against the original payment.
+// If issuance won the race, freeze the matching unused voucher in the same transaction.
+func (s *PaymentService) confirmWaffoRefund(ctx context.Context, original *dbent.PaymentOrder, p waffoPayment) error {
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return err
 	}
-	_, err = s.finishTextRefund(ctx, o, success)
+	defer func() { _ = tx.Rollback() }()
+	o, err := lockTextRefundOrder(ctx, tx, original.UserID, original.ID)
+	if err != nil {
+		return err
+	}
+	if !p.matches(o) || (o.PaidAt == nil && !p.completedFor(o)) {
+		return infraerrors.Conflict("REFUND_MISMATCH", "Waffo refund does not match this purchase")
+	}
+	if refundBeforeIssue(o) {
+		return matchRefundedPayment(o, p.Payment, p.Order, p.Paid)
+	}
+	refund := textRefundLot{txID: p.Payment, merchantOrder: p.Order, cents: p.Paid}
+	pending, err := prepareTextRefundNotice(ctx, tx, o, o.PaymentTradeNo, &p.PaidAt, refund)
+	if err != nil || pending.Status == OrderStatusRefunded {
+		return err
+	}
+	_, err = s.settleTextRefund(ctx, tx, pending, true)
 	return err
 }
 

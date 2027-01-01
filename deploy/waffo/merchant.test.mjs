@@ -74,6 +74,19 @@ test('原单美分与收款通知美元只换算一次，保留原付款时间',
   await assert.rejects(confirm(client, config, event), Rejected)
 })
 
+test('迟到的付款通知保留原交易的全退状态，部分退款不作为付款转交', async () => {
+  const { client, payment, event } = fixture()
+  payment.refunds.push({ id: 'ref', status: 'succeeded' })
+  payment.refundedAmount = money(500)
+  await assert.rejects(confirm(client, config, event), Rejected)
+  payment.refundedAmount = money(1000)
+  payment.isFullyRefunded = true
+  const result = await confirm(client, config, event)
+  assert.equal(result.event, 'order.completed')
+  assert.equal(result.payment, payment.id)
+  assert.equal(result.refunded, result.paid)
+})
+
 test('仅接受同一交易确认的整单退款', async () => {
   const { client, payment, event, data } = fixture()
   event.eventType = 'refund.succeeded'

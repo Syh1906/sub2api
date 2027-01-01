@@ -358,6 +358,67 @@ func verifyWaffo(t *testing.T, db *dbent.Client, svc *service.PaymentService, co
 	require.Error(t, err)
 	require.Equal(t, before, db.User.GetX(ctx, uid).Balance)
 
+	t.Run("refund before issuance", func(t *testing.T) {
+		req.PurchaseKey = "waffo-refund-first"
+		first, err := svc.CreateOrder(ctx, req)
+		require.NoError(t, err)
+		// 建单时已有 PAY- 参考号，只有发码才会换成可兑换的 TXT- 码。
+		reference := db.PaymentOrder.GetX(ctx, first.OrderID).RechargeCode
+		codes := db.RedeemCode.Query().CountX(ctx)
+		msg["trade"], msg["order"], msg["payment"] = first.OutTradeNo, "ord_first", "pay_first"
+		msg["paidAt"], msg["event"], msg["refunded"] = time.Now().UTC(), "refund.succeeded", 1000
+		require.ErrorContains(t, send("fixture"), "PAYMENT_MISMATCH", "full refund must include tax")
+		msg["event"], msg["refunded"] = "order.completed", 1050
+		require.ErrorContains(t, send("fixture"), "PAYMENT_MISMATCH", "a refunded payment cannot issue a code")
+		require.Nil(t, db.PaymentOrder.GetX(ctx, first.OrderID).PaidAt)
+		msg["event"] = "refund.succeeded"
+		// 插券的外键检查持有买家行的 KEY SHARE 锁。退款不能同时阻塞它并等待订单锁。
+		issuing, err := db.Tx(ctx)
+		require.NoError(t, err)
+		defer func() { _ = issuing.Rollback() }()
+		_, err = issuing.ExecContext(ctx, "SELECT id FROM users WHERE id=$1 FOR KEY SHARE", uid)
+		require.NoError(t, err)
+		// 未发码时的站内申请也应及时返回不符合退款条件，不能与发码形成循环等待。
+		request, stop := context.WithTimeout(ctx, 2*time.Second)
+		defer stop()
+		require.ErrorContains(t, svc.RequestRefund(request, first.OrderID, uid, "not issued"), "REFUND_INELIGIBLE")
+		notice, err := json.Marshal(msg)
+		require.NoError(t, err)
+		wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		err = svc.HandleWaffoEvent(wait, notice, "fixture")
+		require.NoError(t, issuing.Rollback())
+		require.NoError(t, err)
+		refunded := db.PaymentOrder.GetX(ctx, first.OrderID)
+		require.Equal(t, service.OrderStatusRefunded, refunded.Status)
+		require.NotNil(t, refunded.PaidAt)
+		require.NotNil(t, refunded.RefundAt)
+		require.Equal(t, 10.5, refunded.PayAmount)
+		require.Equal(t, 10.0, refunded.RefundAmount)
+		require.Nil(t, refunded.CheckoutCiphertext)
+		require.NoError(t, send("fixture"))
+		// 旧通知可能查到最新的全退状态，也可能携带退款提交前已在途的付款快照。
+		msg["event"] = "order.completed"
+		require.NoError(t, send("fixture"))
+		msg["refunded"] = 0
+		require.NoError(t, send("fixture"))
+		msg["payment"] = "pay_different"
+		require.ErrorContains(t, send("fixture"), "REFUND_MISMATCH")
+		msg["payment"] = "pay_first"
+		current, err := verify()
+		require.NoError(t, err)
+		require.Equal(t, service.OrderStatusRefunded, current.Status)
+		require.Equal(t, refunded.RefundAt, current.RefundAt)
+		require.Equal(t, reference, current.RechargeCode)
+		require.Nil(t, current.CompletedAt)
+		detail, err := svc.TextDetail(ctx, current, true)
+		require.NoError(t, err)
+		require.Equal(t, "refund", detail.Reason)
+		require.Empty(t, detail.Code)
+		require.Equal(t, codes, db.RedeemCode.Query().CountX(ctx))
+		require.Equal(t, before, db.User.GetX(ctx, uid).Balance)
+	})
+
 	// 付款通知未到，本地先关闭收银台。到期后仍可核实原单，不恢复付款入口。
 	req.PurchaseKey = "waffo-expired-lookup"
 	late, err := svc.CreateOrder(ctx, req)
@@ -386,6 +447,14 @@ func verifyWaffo(t *testing.T, db *dbent.Client, svc *service.PaymentService, co
 	require.NotEmpty(t, confirmed.RechargeCode)
 	require.NoError(t, send("fixture"))
 	require.Equal(t, confirmed.RechargeCode, db.PaymentOrder.GetX(ctx, late.OrderID).RechargeCode)
+	require.Equal(t, before, db.User.GetX(ctx, uid).Balance)
+
+	// 若发码先提交，商户随后确认全退，未兑换的原码也不能再用。
+	msg["event"], msg["refunded"] = "refund.succeeded", 1050
+	require.NoError(t, send("fixture"))
+	require.Equal(t, service.OrderStatusRefunded, db.PaymentOrder.GetX(ctx, late.OrderID).Status)
+	_, err = redeem.Redeem(ctx, uid, confirmed.RechargeCode)
+	require.Error(t, err)
 	require.Equal(t, before, db.User.GetX(ctx, uid).Balance)
 
 	// SDK 确认未发送时允许重试，发送结果未知时保留原单。

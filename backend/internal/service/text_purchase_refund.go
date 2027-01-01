@@ -13,6 +13,7 @@ import (
 	"entgo.io/ent/dialect/sql/sqljson"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
+	"github.com/Wei-Shaw/sub2api/ent/user"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
@@ -76,10 +77,7 @@ func (s *PaymentService) requestTextRefund(ctx context.Context, oid, uid int64, 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err = lockTextBuyer(ctx, tx, uid); err != nil {
-		return err
-	}
-	o, err := tx.PaymentOrder.Query().Where(paymentorder.ID(oid), paymentorder.UserIDEQ(uid), paymentorder.OrderTypeEQ(TextVoucherOrder)).ForUpdate().Only(ctx)
+	o, err := lockTextRefundOrder(ctx, tx, uid, oid)
 	if err != nil {
 		return err
 	}
@@ -239,10 +237,14 @@ func (s *PaymentService) finishTextRefund(ctx context.Context, o *dbent.PaymentO
 }
 
 func lockTextRefundOrder(ctx context.Context, tx *dbent.Tx, uid, oid int64) (*dbent.PaymentOrder, error) {
-	if err := lockTextBuyer(ctx, tx, uid); err != nil {
+	// Serialize balance changes and redemptions, but allow the FK check of a
+	// concurrent voucher insert that already holds the order lock.
+	_, err := tx.User.Query().Where(user.ID(uid), user.DeletedAtIsNil()).
+		ForUpdate(func(o *sqlbuilder.LockOptions) { o.Strength = sqlbuilder.LockNoKeyUpdate }).OnlyID(ctx)
+	if err != nil {
 		return nil, err
 	}
-	return tx.PaymentOrder.Query().Where(paymentorder.ID(oid)).ForUpdate().Only(ctx)
+	return tx.PaymentOrder.Query().Where(paymentorder.ID(oid), paymentorder.UserID(uid), paymentorder.OrderTypeEQ(TextVoucherOrder)).ForUpdate().Only(ctx)
 }
 
 // The caller holds both the buyer and order locks and has validated the attempt.
@@ -301,7 +303,7 @@ func hasCreemRefundNotice(o *dbent.PaymentOrder) bool {
 }
 
 func refundBeforeIssue(o *dbent.PaymentOrder) bool {
-	return hasCreemRefundNotice(o) && o.ProviderSnapshot["refund_before_issue"] == true
+	return o.ProviderSnapshot["refund_before_issue"] == true && o.ProviderSnapshot["refunded_transaction"] != nil
 }
 
 func matchRefundedPayment(o *dbent.PaymentOrder, transaction, order string, cents int64) error {
@@ -418,18 +420,31 @@ func (s *PaymentService) holdCreemRefund(ctx context.Context, original *dbent.Pa
 	if hasCreemRefundNotice(o) {
 		return o, matchRefundedPayment(o, refund.txID, refund.merchantOrder, refund.cents)
 	}
+	if o.PaidAt == nil && (o.Amount != original.Amount || o.ProviderSnapshot["product"] != original.ProviderSnapshot["product"]) {
+		return nil, infraerrors.Conflict("REFUND_MISMATCH", "order changed during refund verification")
+	}
+	var paidAt *time.Time
+	if paid != nil {
+		paidAt = &paid.UpdatedAt
+	}
+	pending, err := prepareTextRefundNotice(ctx, tx, o, checkoutID, paidAt, refund)
+	if err != nil || pending.Status == OrderStatusRefunded {
+		return pending, err
+	}
+	return pending, tx.Commit()
+}
+
+// The caller has matched the merchant notice under the buyer and order locks.
+// Before issuance, the order itself is the only durable record of the payment.
+func prepareTextRefundNotice(ctx context.Context, tx *dbent.Tx, o *dbent.PaymentOrder, checkoutID string, paidAt *time.Time, refund textRefundLot) (*dbent.PaymentOrder, error) {
 	update := tx.PaymentOrder.UpdateOneID(o.ID)
 	if o.PaidAt == nil {
-		if o.Amount != original.Amount || o.ProviderSnapshot["product"] != original.ProviderSnapshot["product"] ||
-			o.ProviderSnapshot["checkout_phase"] == "ready" ||
+		if o.ProviderSnapshot["checkout_phase"] == "ready" ||
 			(o.Status != OrderStatusPending && o.Status != OrderStatusExpired && o.Status != OrderStatusCancelled) {
 			return nil, infraerrors.Conflict("REFUND_MISMATCH", "order cannot accept this refund")
 		}
 		o.ProviderSnapshot["refund_before_issue"] = true
-		if paid != nil {
-			update.SetPaidAt(paid.UpdatedAt)
-		}
-		update.SetPaymentTradeNo(checkoutID).SetPayAmount(float64(refund.cents) / 100).
+		update.SetNillablePaidAt(paidAt).SetPaymentTradeNo(checkoutID).SetPayAmount(float64(refund.cents) / 100).
 			ClearPayURL().ClearCheckoutCiphertext()
 	} else {
 		lot, err := readRefundLot(ctx, tx.Client(), o.ID)
@@ -457,14 +472,7 @@ func (s *PaymentService) holdCreemRefund(ctx context.Context, original *dbent.Pa
 	}
 	o.ProviderSnapshot["refunded_transaction"] = refund.txID
 	o.ProviderSnapshot["refunded_order"] = refund.merchantOrder
-	pending, err := update.SetProviderSnapshot(o.ProviderSnapshot).SetStatus(OrderStatusRefundPending).SetRefundAmount(o.Amount).Save(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if err = tx.Commit(); err != nil {
-		return nil, err
-	}
-	return pending, nil
+	return update.SetProviderSnapshot(o.ProviderSnapshot).SetStatus(OrderStatusRefundPending).SetRefundAmount(o.Amount).Save(ctx)
 }
 
 func (lot textRefundLot) matchesOrder(o *textPaidOrder) bool {
