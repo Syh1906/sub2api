@@ -162,7 +162,9 @@ func TestGatewayUsageBalanceView(t *testing.T) {
 				require.NotContains(t, body, "remaining")
 			case quota:
 				require.Equal(t, 7.0, body["remaining"])
-				require.Equal(t, 3.0, body["quota"].(map[string]any)["used"])
+				require.Equal(t, map[string]any{
+					"limit": 10.0, "used": 3.0, "remaining": 7.0, "unit": "USD",
+				}, body["quota"])
 				require.Len(t, body["rate_limits"], 1)
 				require.Contains(t, body, "expires_at")
 			case plan:
