@@ -197,8 +197,8 @@ func TestTextPurchasePostgres(t *testing.T) {
 			}
 			checkoutLookup["status"], checkoutLookup["order"] = "completed", order
 			order["mode"] = "test"
-			// The checkout and signed event still say paid after the transaction was refunded.
-			queryTransaction["status"], queryTransaction["refunded_amount"] = "refunded", n*100
+			// A partial refund is neither an eligible payment nor a confirmed full refund.
+			queryTransaction["status"], queryTransaction["refunded_amount"] = "refunded", n*100-1
 			_, err = verify()
 			require.ErrorContains(t, err, "PAYMENT_MISMATCH")
 			require.ErrorContains(t, send("checkout.completed", v, true), "PAYMENT_MISMATCH")
@@ -395,6 +395,7 @@ func TestTextPurchasePostgres(t *testing.T) {
 	t.Run("Creem refund delivery order", func(t *testing.T) {
 		for _, scenario := range []string{
 			"refund first", "refund during payment lookup", "checkout unavailable", "taxed checkout unavailable",
+			"refund found by buyer", "refund found by payment notice", "refund found during checkout outage",
 			"refund after issuance", "refund after redemption", "local refund first",
 		} {
 			t.Run(scenario, func(t *testing.T) {
@@ -424,7 +425,7 @@ func TestTextPurchasePostgres(t *testing.T) {
 					"transaction": snapshot, "checkout": map[string]any{"id": checkoutLookup["id"], "request_id": trade, "mode": "test"},
 				}
 				refunded := map[string]any{"mode": "test", "id": order["transaction"], "order": order["id"], "status": "refunded", "type": "payment", "amount_paid": 1000, "refunded_amount": 1000, "currency": "USD"}
-				if scenario == "taxed checkout unavailable" {
+				if scenario == "taxed checkout unavailable" || scenario == "refund found by buyer" {
 					order["tax_amount"], order["amount_due"], order["amount_paid"] = 100, 1100, 1100
 					snapshot["amount_paid"], refundEvent["refund_amount"] = 1100, 1100
 					refunded["amount_paid"], refunded["refunded_amount"] = 1100, 1100
@@ -433,6 +434,31 @@ func TestTextPurchasePostgres(t *testing.T) {
 				refundNotice := func() error { return send("refund.created", refundEvent, true) }
 				var issuedCode string
 				switch scenario {
+				case "refund found by buyer", "refund found by payment notice", "refund found during checkout outage":
+					queryTransaction = refunded
+					if scenario == "refund found during checkout outage" {
+						afterTransactionRead = func() {
+							// Only the payment already in flight has the original checkout and paid time.
+							checkoutLookup = nil
+							require.ErrorContains(t, refundNotice(), "wrong checkout query")
+						}
+					}
+					if scenario == "refund found by buyer" {
+						refunded["mode"] = "prod"
+						_, err = svc.VerifyOrderByOutTradeNo(ctx, trade, u.ID)
+						require.ErrorContains(t, err, "PAYMENT_MISMATCH")
+						refunded["mode"] = "test"
+						checked, err := svc.VerifyOrderByOutTradeNo(ctx, trade, u.ID)
+						require.NoError(t, err)
+						require.Equal(t, 11.0, checked.PayAmount)
+					} else {
+						require.NoError(t, paymentNotice())
+					}
+					closed := ent.PaymentOrder.GetX(ctx, res.OrderID)
+					require.Equal(t, service.OrderStatusRefunded, closed.Status)
+					require.NotNil(t, closed.PaidAt)
+					require.Nil(t, closed.CompletedAt)
+					require.Equal(t, initialCodes, ent.RedeemCode.Query().CountX(ctx))
 				case "refund first":
 					refundEvent["order"] = order
 					refundEvent["refund_amount"] = 500

@@ -77,7 +77,8 @@ export async function checkout(client, config, input) {
   }
   const result = await client.checkout.authenticated.create({
     productId: product, currency: 'USD', buyerIdentity: buyer, orderMerchantExternalId: trade,
-    successUrl: success, expiresInSeconds: remaining, allowPromotionCodes: false,
+    // 新收银台最长 7 天。账户服务会采用返回的较早到期时间，不延长短订单。
+    successUrl: success, expiresInSeconds: Math.min(remaining, 604800), allowPromotionCodes: false,
   }, { idempotencyKey: trade })
   const url = hostedURL(result.checkoutUrl, mode)
   requireMatch(result.sessionId && url.hash.startsWith('#token=') && result.expiresAt && result.tokenExpiresAt)
@@ -87,9 +88,11 @@ export async function checkout(client, config, input) {
 function hostedURL(value, mode) {
   requireMatch(mode === 'test' || mode === 'prod')
   const url = new URL(value)
-  const origin = mode === 'test' ? 'https://checkout-sandbox.waffo.ai' : 'https://checkout.waffo.ai'
-  requireMatch(url.protocol === 'https:' && !url.username && !url.password &&
-    (url.origin === origin || url.origin === 'https://pancake.waffo.ai'))
+  const other = mode === 'test' ? 'checkout.waffo.ai' : 'checkout-sandbox.waffo.ai'
+  const hosted = ['waffo.ai', 'waffo.com'].some(domain =>
+    url.hostname === domain || url.hostname.endsWith('.' + domain))
+  requireMatch(url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+    hosted && url.hostname !== other)
   return url
 }
 
@@ -165,10 +168,23 @@ export function authenticate(config, raw, signature) {
   return event
 }
 
-export async function confirm(client, config, event) {
+export async function confirm(client, config, event, { holdRefund = false } = {}) {
   const { eventType, data } = event
   if (!['order.completed', 'refund.succeeded', 'refund.failed'].includes(eventType)) return { ignored: true }
   requireMatch(data?.orderId && data.paymentId && data.currency === 'USD' && data.orderMerchantExternalId)
+  if (holdRefund && eventType === 'refund.succeeded') {
+    // 先把签名通知交给账户服务冻结原单。稍后用 /transaction 核对商品、实付和退款 ID。
+    requireMatch(event.eventId && data.merchantProvidedBuyerIdentity && data.refundStatus === 'succeeded')
+    const charged = data.originalChargedAmount === undefined ? undefined : cents(data.originalChargedAmount)
+    const refunded = data.refundedAmount === undefined ? undefined : cents(data.refundedAmount)
+    requireMatch(charged !== 0 && refunded !== 0 &&
+      (charged === undefined || refunded === undefined || charged === refunded))
+    return {
+      event: eventType, refundID: event.eventId, store: config.store, mode: config.mode,
+      trade: data.orderMerchantExternalId, buyer: data.merchantProvidedBuyerIdentity,
+      order: data.orderId, payment: data.paymentId, noticeCents: refunded ?? charged,
+    }
+  }
   const tx = await transaction(client, config, data.orderId, data.paymentId)
   requireMatch(tx.trade === data.orderMerchantExternalId && tx.buyer === data.merchantProvidedBuyerIdentity)
   if (eventType === 'order.completed') {

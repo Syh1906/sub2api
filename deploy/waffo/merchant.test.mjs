@@ -87,7 +87,39 @@ test('迟到的付款通知保留原交易的全退状态，部分退款不作�
   assert.equal(result.refunded, result.paid)
 })
 
-test('仅接受同一交易确认的整单退款', async () => {
+test('新账户服务先取已验签的退款凭据，商户查询不阻塞冻结', async () => {
+  const { event, data } = fixture()
+  event.eventType = 'refund.succeeded'
+  event.eventId = 'ref'
+  data.refundStatus = 'succeeded'
+  // 不传商户客户端；原交易查询只能发生在账户服务保存冻结之后。
+  const read = () => confirm(null, config, event, { holdRefund: true })
+  assert.deepEqual(await read(), {
+    event: 'refund.succeeded', refundID: 'ref', store: 'shop', mode: 'test',
+    trade: 'trade', buyer: '42', order: 'ord', payment: 'pay', noticeCents: undefined,
+  })
+  data.originalChargedAmount = '10.50'
+  assert.equal((await read()).noticeCents, 1050)
+  data.refundedAmount = '10'
+  await assert.rejects(read(), Rejected)
+  data.refundedAmount = '10.50'
+  assert.equal((await read()).noticeCents, 1050)
+  delete data.originalChargedAmount
+  assert.equal((await read()).noticeCents, 1050)
+  for (const [key, value] of Object.entries({
+    currency: 'EUR', orderId: '', merchantProvidedBuyerIdentity: '', paymentId: '',
+    orderMerchantExternalId: '', refundStatus: 'failed', refundedAmount: '0',
+  })) {
+    const saved = data[key]
+    data[key] = value
+    await assert.rejects(read(), Rejected)
+    data[key] = saved
+  }
+  event.eventId = ''
+  await assert.rejects(read(), Rejected)
+})
+
+test('旧账户服务仍只接收同一交易确认的整单退款', async () => {
   const { client, payment, event, data } = fixture()
   event.eventType = 'refund.succeeded'
   event.eventId = 'ref'
@@ -164,6 +196,7 @@ test('未发布或面额不一致的商品不能在生产环境出售', async ()
 })
 
 test('结账绑定买家、商户单号和幂等键，拒绝店铺外商品', async () => {
+  let sentExpiry
   const params = { store:'shop', mode:'test', buyer:'42', trade:'trade', tier:10, product:'one', expires:900,
     success:'https://example.invalid/payment/result?local_order_id=4' }
   const item = { id:'one',status:'active',hasProdVersion:true,prices:[{currency:'USD',priceInfo:{amount:'10.00'}}] }
@@ -173,12 +206,17 @@ test('结账绑定买家、商户单号和幂等键，拒绝店铺外商品', as
     assert.equal(request.buyerIdentity,'42')
     assert.equal(options.idempotencyKey,'trade')
     assert.equal(request.allowPromotionCodes,false)
+    sentExpiry = request.expiresInSeconds
     return {sessionId:'session',checkoutUrl:'https://pancake.waffo.ai/pay#token=fixture',expiresAt:'2030-01-01T00:30:00Z',tokenExpiresAt:'2030-01-01T00:05:00Z'}
   }}} }
   const result = await checkout(client,config,params)
   assert.equal(result.id, 'session')
   assert.equal(result.tokenExpiresAt,'2030-01-01T00:05:00Z')
   assert.equal(result.expiresAt,'2030-01-01T00:30:00Z')
+  assert.ok(sentExpiry >= 60 && sentExpiry <= params.expires)
+  await checkout(client, config, { ...params, expires: 8 * 86400 })
+  assert.equal(sentExpiry, 604800)
+  await assert.rejects(checkout(client, config, { ...params, expires: 59 }), { name: 'NotDispatched' })
   await assert.rejects(checkout(client,config,{...params,product:'other'}),Rejected)
 })
 
@@ -203,7 +241,7 @@ for (const [mode, host, other] of [
   ['test', 'checkout-sandbox.waffo.ai', 'checkout.waffo.ai'],
   ['prod', 'checkout.waffo.ai', 'checkout-sandbox.waffo.ai'],
 ]) {
-  test(mode + ' 创建和续签只接受当前环境的收银域名及旧域名', async () => {
+  test(mode + ' 创建和续签按 Waffo 官方域名边界校验，拒绝跨环境链接', async () => {
     const active = { ...config, mode }
     const params = { store:'shop', mode, buyer:'42', trade:'trade', tier:10, product:'one', expires:900 }
     const item = { id:'one', status:'active', hasProdVersion:true, prices:[{currency:'USD', priceInfo:{amount:'10.00'}}] }
@@ -213,19 +251,22 @@ for (const [mode, host, other] of [
       checkout:{authenticated:{create:async()=>({sessionId:'session', checkoutUrl, expiresAt:'later', tokenExpiresAt:'soon'})}},
       auth:{issueSessionToken:async()=>{issued++; return {token:'next', expiresAt:'later'}}},
     }
-    for (const origin of ['https://' + host, 'https://pancake.waffo.ai']) {
+    const origins = ['https://' + host, 'https://pancake.waffo.ai', 'https://waffo.ai',
+      'https://waffo.com', 'https://region.pay.waffo.com']
+    for (const origin of origins) {
       const url = origin + '/pay?session=first'
       checkoutUrl = url + '#token=fixture'
       assert.equal((await checkout(client, active, params)).url, checkoutUrl)
       assert.equal((await renew(client, active, {...params, url})).url, url + '#token=next')
     }
     for (const origin of ['https://' + other, 'http://' + host, 'https://' + host + ':8443',
-      'https://' + host + '.invalid', 'https://user@' + host, 'blob:https://' + host]) {
+      'https://' + host + '.invalid', 'https://notwaffo.ai', 'https://waffo.com.invalid',
+      'https://user@' + host, 'blob:https://' + host]) {
       checkoutUrl = origin + '/pay#token=fixture'
       await assert.rejects(checkout(client, active, params), Rejected)
       await assert.rejects(renew(client, active, {...params, url:checkoutUrl}), Rejected)
     }
-    assert.equal(issued, 2)
+    assert.equal(issued, origins.length)
   })
 }
 

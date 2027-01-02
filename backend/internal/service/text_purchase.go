@@ -186,7 +186,19 @@ func (s *PaymentService) deliverCreemPayment(ctx context.Context, original *dben
 		if err != nil {
 			return err
 		}
-		if transaction.Mode != mode || transaction.Type != "payment" || !lot.matchesUnrefunded(transaction) {
+		if transaction.Mode != mode || transaction.Type != "payment" {
+			return infraerrors.Conflict("PAYMENT_MISMATCH", "transaction does not match merchant environment")
+		}
+		if lot.matchesRefund(transaction) && lot.matchesOrder(&ord) {
+			// The payment event may be the first evidence of a missing refund notice.
+			pending, err := s.holdTextRefund(ctx, original, checkoutID, &ord, lot)
+			if err != nil || pending.Status == OrderStatusRefunded {
+				return err
+			}
+			_, err = s.finishTextRefund(ctx, pending, true)
+			return err
+		}
+		if !lot.matchesUnrefunded(transaction) {
 			return infraerrors.Conflict("PAYMENT_MISMATCH", "transaction does not match the paid order")
 		}
 	}

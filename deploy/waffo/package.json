@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@waffo/pancake-ts": "0.28.0"
+    "@waffo/pancake-ts": "0.30.0"
   },
   "scripts": {
     "test": "node --test"

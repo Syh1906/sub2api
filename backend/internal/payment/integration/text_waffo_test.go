@@ -87,14 +87,25 @@ func verifyWaffo(t *testing.T, db *dbent.Client, svc *service.PaymentService, co
 			_, _ = w.Write(blob)
 		case "/transaction":
 			var input map[string]string
-			if json.NewDecoder(r.Body).Decode(&input) != nil || input["payment"] != "pay_waffo" || input["order"] != "ord_waffo" {
+			var payment map[string]any
+			blob := transaction.Load().([]byte)
+			if blob == nil {
+				w.WriteHeader(502)
+				return
+			}
+			if json.NewDecoder(r.Body).Decode(&input) != nil || json.Unmarshal(blob, &payment) != nil ||
+				input["payment"] != payment["payment"] || input["order"] != payment["order"] {
 				w.WriteHeader(409)
 				return
 			}
-			_, _ = w.Write(transaction.Load().([]byte))
+			_, _ = w.Write(blob)
 		case "/verify":
 			if r.Header.Get("X-Waffo-Signature") != "fixture" {
 				w.WriteHeader(403)
+				return
+			}
+			if r.Header.Get("X-Waffo-Refund-Notice") != "1" {
+				w.WriteHeader(400)
 				return
 			}
 			_, _ = io.Copy(w, r.Body)
@@ -368,10 +379,10 @@ func verifyWaffo(t *testing.T, db *dbent.Client, svc *service.PaymentService, co
 		msg["trade"], msg["order"], msg["payment"] = first.OutTradeNo, "ord_first", "pay_first"
 		msg["paidAt"], msg["event"], msg["refunded"] = time.Now().UTC(), "refund.succeeded", 1000
 		require.ErrorContains(t, send("fixture"), "PAYMENT_MISMATCH", "full refund must include tax")
-		msg["event"], msg["refunded"] = "order.completed", 1050
-		require.ErrorContains(t, send("fixture"), "PAYMENT_MISMATCH", "a refunded payment cannot issue a code")
+		msg["event"] = "order.completed"
+		require.ErrorContains(t, send("fixture"), "PAYMENT_MISMATCH", "a partial refund cannot issue a code")
 		require.Nil(t, db.PaymentOrder.GetX(ctx, first.OrderID).PaidAt)
-		msg["event"] = "refund.succeeded"
+		msg["event"], msg["refunded"] = "refund.succeeded", 1050
 		// 插券的外键检查持有买家行的 KEY SHARE 锁。退款不能同时阻塞它并等待订单锁。
 		issuing, err := db.Tx(ctx)
 		require.NoError(t, err)
@@ -419,6 +430,82 @@ func verifyWaffo(t *testing.T, db *dbent.Client, svc *service.PaymentService, co
 		require.Equal(t, before, db.User.GetX(ctx, uid).Balance)
 	})
 
+	t.Run("merchant read lags refund notice", func(t *testing.T) {
+		req.PurchaseKey = "waffo-refund-read-lag"
+		res, err := svc.CreateOrder(ctx, req)
+		require.NoError(t, err)
+		codes := db.RedeemCode.Query().CountX(ctx)
+		msg["trade"], msg["order"], msg["payment"] = res.OutTradeNo, "ord_lag", "pay_lag"
+		msg["event"], msg["refunded"], msg["paidAt"] = "order.completed", 0, time.Now().UTC()
+		notice := map[string]any{
+			"event": "refund.succeeded", "refundID": "ref_lag", "store": "shop", "mode": "test",
+			"trade": res.OutTradeNo, "order": "ord_lag", "payment": "pay_lag", "buyer": msg["buyer"],
+		}
+		refund := func() error {
+			raw, err := json.Marshal(notice)
+			require.NoError(t, err)
+			return svc.HandleWaffoEvent(ctx, raw, "fixture")
+		}
+		notice["buyer"] = "wrong"
+		require.ErrorContains(t, refund(), "PAYMENT_MISMATCH")
+		require.Equal(t, service.OrderStatusPending, db.PaymentOrder.GetX(ctx, res.OrderID).Status)
+		notice["buyer"] = msg["buyer"]
+		// A signed notice can omit both amounts. Do not substitute the product price.
+		transaction.Store([]byte(nil))
+		require.ErrorContains(t, refund(), "WAFFO_UNAVAILABLE")
+		held := db.PaymentOrder.GetX(ctx, res.OrderID)
+		require.Equal(t, service.OrderStatusRefundPending, held.Status)
+		require.Nil(t, held.PaidAt)
+		require.Nil(t, held.CheckoutCiphertext)
+		require.NoError(t, send("fixture"), "stale payment in flight")
+		checked, err := verify()
+		require.NoError(t, err)
+		require.Equal(t, service.OrderStatusRefundPending, checked.Status)
+		require.ErrorContains(t, refund(), "REFUND_UNCONFIRMED")
+		notice["refundID"] = "other"
+		require.ErrorContains(t, refund(), "REFUND_MISMATCH")
+		notice["refundID"] = "ref_lag"
+		msg["refunded"] = 1050
+		msg["refunds"] = []map[string]string{{"id": "other", "status": "succeeded"}}
+		require.ErrorContains(t, send("fixture"), "REFUND_MISMATCH")
+		require.Equal(t, service.OrderStatusRefundPending, db.PaymentOrder.GetX(ctx, res.OrderID).Status)
+		msg["refunds"] = []map[string]string{{"id": "ref_lag", "status": "succeeded"}}
+		raw, err := json.Marshal(msg)
+		require.NoError(t, err)
+		transaction.Store(raw)
+		result, err := svc.QueryAndFinalizeRefund(ctx, res.OrderID)
+		require.NoError(t, err)
+		require.True(t, result.Success)
+		require.NoError(t, refund())
+		require.NoError(t, send("fixture"))
+		closed := db.PaymentOrder.GetX(ctx, res.OrderID)
+		require.Equal(t, service.OrderStatusRefunded, closed.Status)
+		require.NotNil(t, closed.PaidAt)
+		require.Equal(t, 10.5, closed.PayAmount)
+		require.Nil(t, closed.CompletedAt)
+		require.Equal(t, codes, db.RedeemCode.Query().CountX(ctx))
+		require.Equal(t, before, db.User.GetX(ctx, uid).Balance)
+		delete(msg, "refunds")
+	})
+
+	t.Run("refund found by buyer", func(t *testing.T) {
+		req.PurchaseKey = "waffo-missed-refund"
+		res, err := svc.CreateOrder(ctx, req)
+		require.NoError(t, err)
+		codes := db.RedeemCode.Query().CountX(ctx)
+		msg["trade"], msg["order"], msg["payment"] = res.OutTradeNo, "ord_missed", "pay_missed"
+		msg["event"], msg["refunded"], msg["paidAt"] = "order.completed", 1050, time.Now().UTC()
+		closed, err := verify()
+		require.NoError(t, err)
+		require.Equal(t, service.OrderStatusRefunded, closed.Status)
+		require.Equal(t, 10.5, closed.PayAmount)
+		require.Nil(t, closed.CompletedAt)
+		msg["refunded"] = 0
+		require.NoError(t, send("fixture"))
+		require.Equal(t, codes, db.RedeemCode.Query().CountX(ctx))
+		require.Equal(t, before, db.User.GetX(ctx, uid).Balance)
+	})
+
 	// 付款通知未到，本地先关闭收银台。到期后仍可核实原单，不恢复付款入口。
 	req.PurchaseKey = "waffo-expired-lookup"
 	late, err := svc.CreateOrder(ctx, req)
@@ -449,13 +536,41 @@ func verifyWaffo(t *testing.T, db *dbent.Client, svc *service.PaymentService, co
 	require.Equal(t, confirmed.RechargeCode, db.PaymentOrder.GetX(ctx, late.OrderID).RechargeCode)
 	require.Equal(t, before, db.User.GetX(ctx, uid).Balance)
 
-	// 若发码先提交，商户随后确认全退，未兑换的原码也不能再用。
-	msg["event"], msg["refunded"] = "refund.succeeded", 1050
-	require.NoError(t, send("fixture"))
-	require.Equal(t, service.OrderStatusRefunded, db.PaymentOrder.GetX(ctx, late.OrderID).Status)
-	_, err = redeem.Redeem(ctx, uid, confirmed.RechargeCode)
-	require.Error(t, err)
-	require.Equal(t, before, db.User.GetX(ctx, uid).Balance)
+	t.Run("issued code held until matching refund", func(t *testing.T) {
+		// Already issued but not redeemed. The merchant read still shows a paid transaction.
+		notice := map[string]any{
+			"event": "refund.succeeded", "refundID": "ref_late", "store": "shop", "mode": "test",
+			"trade": late.OutTradeNo, "order": "ord_late", "payment": "pay_late", "buyer": msg["buyer"],
+		}
+		refund := func(cents int) error {
+			notice["noticeCents"] = cents
+			raw, err := json.Marshal(notice)
+			require.NoError(t, err)
+			return svc.HandleWaffoEvent(ctx, raw, "fixture")
+		}
+		require.ErrorContains(t, refund(1000), "REFUND_MISMATCH")
+		require.Equal(t, service.OrderStatusCompleted, db.PaymentOrder.GetX(ctx, late.OrderID).Status)
+		require.ErrorContains(t, refund(1050), "REFUND_UNCONFIRMED")
+		held := db.PaymentOrder.GetX(ctx, late.OrderID)
+		require.Equal(t, service.OrderStatusRefundPending, held.Status)
+		detail, err := svc.TextDetail(ctx, held, true)
+		require.NoError(t, err)
+		require.Empty(t, detail.Code)
+		msg["event"] = "refund.failed"
+		require.NoError(t, send("fixture"))
+		_, err = redeem.Redeem(ctx, uid, confirmed.RechargeCode)
+		require.Error(t, err)
+		msg["refunded"] = 1050
+		msg["refunds"] = []map[string]string{{"id": "ref_late", "status": "succeeded"}}
+		raw, err := json.Marshal(msg)
+		require.NoError(t, err)
+		transaction.Store(raw)
+		require.NoError(t, refund(1050))
+		require.Equal(t, service.OrderStatusRefunded, db.PaymentOrder.GetX(ctx, late.OrderID).Status)
+		_, err = redeem.Redeem(ctx, uid, confirmed.RechargeCode)
+		require.Error(t, err)
+		require.Equal(t, before, db.User.GetX(ctx, uid).Balance)
+	})
 
 	// SDK 确认未发送时允许重试，发送结果未知时保留原单。
 	req.PurchaseKey = "waffo-preflight"
